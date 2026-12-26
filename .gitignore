@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dev-dist/
+.vercel/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+
+# Local backup files
+*.backup
+*.backup2
