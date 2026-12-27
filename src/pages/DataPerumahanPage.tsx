@@ -37,9 +37,9 @@ export const DataPerumahanPage: React.FC<{
     nomor_rumah: '',
     tipe_rumah: 'C' as HouseType,
     kategori_mess: 'Mess Staff / Couple',
-    jumlah_kamar: 2,
-    jumlah_km: 1,
-    kapasitas: 2,
+    jumlah_kamar: '2',
+    jumlah_km: '1',
+    kapasitas: '2',
     jarak_pabrik: '200 m',
     status_unit: 'Terisi' as UnitRecord['status_unit'],
     catatan: '',
@@ -87,9 +87,9 @@ export const DataPerumahanPage: React.FC<{
       nomor_rumah: '',
       tipe_rumah: 'C',
       kategori_mess: 'Mess Staff / Couple',
-      jumlah_kamar: 2,
-      jumlah_km: 1,
-      kapasitas: 2,
+      jumlah_kamar: '2',
+      jumlah_km: '1',
+      kapasitas: '2',
       jarak_pabrik: '200 m',
       status_unit: 'Kosong',
       catatan: '',
@@ -104,9 +104,9 @@ export const DataPerumahanPage: React.FC<{
       nomor_rumah: u.nomor_rumah,
       tipe_rumah: u.tipe_rumah,
       kategori_mess: u.kategori_mess,
-      jumlah_kamar: u.jumlah_kamar,
-      jumlah_km: u.jumlah_km,
-      kapasitas: u.kapasitas,
+      jumlah_kamar: String(u.jumlah_kamar ?? 0),
+      jumlah_km: String(u.jumlah_km ?? 0),
+      kapasitas: String(u.kapasitas ?? 0),
       jarak_pabrik: u.jarak_pabrik,
       status_unit: u.status_unit,
       catatan: u.catatan,
@@ -124,9 +124,9 @@ export const DataPerumahanPage: React.FC<{
       nomor_rumah: form.nomor_rumah.trim().toUpperCase(),
       tipe_rumah: form.tipe_rumah,
       kategori_mess: form.kategori_mess,
-      jumlah_kamar: Number(form.jumlah_kamar) || 1,
-      jumlah_km: Number(form.jumlah_km) || 1,
-      kapasitas: Number(form.kapasitas) || 1,
+      jumlah_kamar: Number(form.jumlah_kamar) || 0,
+      jumlah_km: Number(form.jumlah_km) || 0,
+      kapasitas: Number(form.kapasitas) || 0,
       jarak_pabrik: form.jarak_pabrik.trim(),
       status_unit: form.status_unit,
       qr_id: editingUnit?.qr_id || `QR-${selectedWilayah}-${form.nomor_rumah.trim().toUpperCase()}`,
@@ -391,15 +391,15 @@ export const DataPerumahanPage: React.FC<{
           <div className="grid grid-cols-3 gap-2 sm:col-span-2">
             <div>
               <label className="text-xs font-semibold block mb-1">Kamar</label>
-              <input type="number" min={1} className="input-glass" value={form.jumlah_kamar} onChange={(e) => setForm({ ...form, jumlah_kamar: Number(e.target.value) })} />
+              <input type="number" min={0} className="input-glass" value={form.jumlah_kamar} onChange={(e) => setForm({ ...form, jumlah_kamar: e.target.value })} />
             </div>
             <div>
               <label className="text-xs font-semibold block mb-1">KM</label>
-              <input type="number" min={1} className="input-glass" value={form.jumlah_km} onChange={(e) => setForm({ ...form, jumlah_km: Number(e.target.value) })} />
+              <input type="number" min={0} className="input-glass" value={form.jumlah_km} onChange={(e) => setForm({ ...form, jumlah_km: e.target.value })} />
             </div>
             <div>
               <label className="text-xs font-semibold block mb-1">Kapasitas</label>
-              <input type="number" min={1} className="input-glass" value={form.kapasitas} onChange={(e) => setForm({ ...form, kapasitas: Number(e.target.value) })} />
+              <input type="number" min={0} className="input-glass" value={form.kapasitas} onChange={(e) => setForm({ ...form, kapasitas: e.target.value })} />
             </div>
           </div>
           <div>

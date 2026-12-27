@@ -17,7 +17,7 @@ export const InventarisPage: React.FC = () => {
   const [tplType, setTplType] = useState<HouseType>('GH');
 
   const [editItem, setEditItem] = useState<InventoryDetailItem | null>(null);
-  const [qtyForm, setQtyForm] = useState({ qty_baik: 0, qty_service: 0, qty_rusak: 0, qty_hilang: 0, qty_belum_ada: 0, status_item: 'Clear' as InventoryDetailItem['status_item'], keterangan: '' });
+  const [qtyForm, setQtyForm] = useState({ qty_baik: '0', qty_service: '0', qty_rusak: '0', qty_hilang: '0', qty_belum_ada: '0', status_item: 'Clear' as InventoryDetailItem['status_item'], keterangan: '' });
 
   const unitsAvailable = useMemo(
     () => Array.from(new Set(db.inventoryItems.map((i) => i.nomor_rumah))).sort(),
@@ -43,11 +43,11 @@ export const InventarisPage: React.FC = () => {
   const openEdit = (it: InventoryDetailItem) => {
     setEditItem(it);
     setQtyForm({
-      qty_baik: it.qty_baik,
-      qty_service: it.qty_service,
-      qty_rusak: it.qty_rusak,
-      qty_hilang: it.qty_hilang,
-      qty_belum_ada: it.qty_belum_ada,
+      qty_baik: String(it.qty_baik ?? 0),
+      qty_service: String(it.qty_service ?? 0),
+      qty_rusak: String(it.qty_rusak ?? 0),
+      qty_hilang: String(it.qty_hilang ?? 0),
+      qty_belum_ada: String(it.qty_belum_ada ?? 0),
       status_item: it.status_item,
       keterangan: it.keterangan,
     });
@@ -271,11 +271,11 @@ export const InventarisPage: React.FC = () => {
         {editItem && (
           <form onSubmit={saveEdit} className="flex flex-col gap-3">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              <div><label className="text-xs font-semibold block mb-1">Qty Baik</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_baik} onChange={(e) => setQtyForm({ ...qtyForm, qty_baik: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">Qty Service</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_service} onChange={(e) => setQtyForm({ ...qtyForm, qty_service: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">Qty Rusak</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_rusak} onChange={(e) => setQtyForm({ ...qtyForm, qty_rusak: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">Qty Hilang</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_hilang} onChange={(e) => setQtyForm({ ...qtyForm, qty_hilang: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">Belum Ada</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_belum_ada} onChange={(e) => setQtyForm({ ...qtyForm, qty_belum_ada: Number(e.target.value) })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Qty Baik</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_baik} onChange={(e) => setQtyForm({ ...qtyForm, qty_baik: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Qty Service</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_service} onChange={(e) => setQtyForm({ ...qtyForm, qty_service: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Qty Rusak</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_rusak} onChange={(e) => setQtyForm({ ...qtyForm, qty_rusak: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Qty Hilang</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_hilang} onChange={(e) => setQtyForm({ ...qtyForm, qty_hilang: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Belum Ada</label><input type="number" min={0} className="input-glass" value={qtyForm.qty_belum_ada} onChange={(e) => setQtyForm({ ...qtyForm, qty_belum_ada: e.target.value })} /></div>
               <div>
                 <label className="text-xs font-semibold block mb-1">Status</label>
                 <select className="input-glass" value={qtyForm.status_item} onChange={(e) => setQtyForm({ ...qtyForm, status_item: e.target.value as InventoryDetailItem['status_item'] })}>

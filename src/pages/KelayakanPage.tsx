@@ -17,7 +17,7 @@ export const KelayakanPage: React.FC = () => {
   const [issueOnly, setIssueOnly] = useState(false);
 
   const [editItem, setEditItem] = useState<KelayakanDetailItem | null>(null);
-  const [form, setForm] = useState({ rusak_berat: 0, rusak_sedang: 0, rusak_ringan: 0, baik: 0, keterangan: '' });
+  const [form, setForm] = useState({ rusak_berat: '0', rusak_sedang: '0', rusak_ringan: '0', baik: '0', keterangan: '' });
 
   const unitsAvailable = useMemo(
     () => db.units.filter((u) => !u.is_trial).slice().sort((a, b) => `${a.kode_wilayah}-${a.nomor_rumah}`.localeCompare(`${b.kode_wilayah}-${b.nomor_rumah}`)),
@@ -61,7 +61,7 @@ export const KelayakanPage: React.FC = () => {
 
   const openEdit = (k: KelayakanDetailItem) => {
     setEditItem(k);
-    setForm({ rusak_berat: k.rusak_berat, rusak_sedang: k.rusak_sedang || 0, rusak_ringan: k.rusak_ringan, baik: k.baik, keterangan: k.keterangan });
+    setForm({ rusak_berat: String(k.rusak_berat ?? 0), rusak_sedang: String(k.rusak_sedang ?? 0), rusak_ringan: String(k.rusak_ringan ?? 0), baik: String(k.baik ?? 0), keterangan: k.keterangan });
   };
 
   const saveEdit = (e: React.FormEvent) => {
@@ -182,9 +182,9 @@ export const KelayakanPage: React.FC = () => {
         {editItem && (
           <form onSubmit={saveEdit} className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-2.5">
-              <div><label className="text-xs font-semibold block mb-1">Baik</label><input type="number" min={0} className="input-glass" value={form.baik} onChange={(e) => setForm({ ...form, baik: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">R. Ringan</label><input type="number" min={0} className="input-glass" value={form.rusak_ringan} onChange={(e) => setForm({ ...form, rusak_ringan: Number(e.target.value) })} /></div>
-              <div><label className="text-xs font-semibold block mb-1">R. Berat</label><input type="number" min={0} className="input-glass" value={form.rusak_berat} onChange={(e) => setForm({ ...form, rusak_berat: Number(e.target.value) })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">Baik</label><input type="number" min={0} className="input-glass" value={form.baik} onChange={(e) => setForm({ ...form, baik: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">R. Ringan</label><input type="number" min={0} className="input-glass" value={form.rusak_ringan} onChange={(e) => setForm({ ...form, rusak_ringan: e.target.value })} /></div>
+              <div><label className="text-xs font-semibold block mb-1">R. Berat</label><input type="number" min={0} className="input-glass" value={form.rusak_berat} onChange={(e) => setForm({ ...form, rusak_berat: e.target.value })} /></div>
             </div>
             {!editCheck && (
               <div className="text-xs rounded-xl p-2.5 bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-200">

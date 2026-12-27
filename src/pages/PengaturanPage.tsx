@@ -150,58 +150,62 @@ export const PengaturanPage: React.FC = () => {
   return (
     <div className="flex flex-col gap-4">
       {/* Koneksi Google Apps Script Tanpa Bridge Key */}
-      <GlassCard className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center"><Wifi className="w-5 h-5" /></div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Koneksi Cloud Google Sheets (Tanpa Bridge Key)</h2>
-              <p className="text-xs text-slate-500">Cukup URL Web App Apps Script (/exec) — langsung jalan di GitHub & Vercel</p>
+      {isAdmin && (
+        <GlassCard className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center"><Wifi className="w-5 h-5" /></div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Koneksi Cloud Google Sheets (Tanpa Bridge Key)</h2>
+                <p className="text-xs text-slate-500">Cukup URL Web App Apps Script (/exec) — langsung jalan di GitHub & Vercel</p>
+              </div>
             </div>
+            <StatusBadge variant={isCloudMode ? 'emerald' : 'orange'}>
+              {isCloudMode ? 'Sesi Cloud Aktif' : 'Mode Lokal (Offline)'}
+            </StatusBadge>
           </div>
-          <StatusBadge variant={isCloudMode ? 'emerald' : 'orange'}>
-            {isCloudMode ? 'Sesi Cloud Aktif' : 'Mode Lokal (Offline)'}
-          </StatusBadge>
-        </div>
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input className="input-glass font-mono text-xs flex-1" value={gasUrl} onChange={(e) => setGasUrl(e.target.value)} />
-          <button type="button" onClick={handleSaveAndTestUrl} disabled={testing} className="btn-primary text-xs shrink-0">
-            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-            Simpan & Test Koneksi
-          </button>
-        </div>
-        {testMsg && <div className="text-xs text-slate-600 dark:text-slate-300">{testMsg}</div>}
-      </GlassCard>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input className="input-glass font-mono text-xs flex-1" value={gasUrl} onChange={(e) => setGasUrl(e.target.value)} />
+            <button type="button" onClick={handleSaveAndTestUrl} disabled={testing} className="btn-primary text-xs shrink-0">
+              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              Simpan & Test Koneksi
+            </button>
+          </div>
+          {testMsg && <div className="text-xs text-slate-600 dark:text-slate-300">{testMsg}</div>}
+        </GlassCard>
+      )}
 
       {/* Manajemen Data Trial (Admin Only) */}
-      <GlassCard className="flex flex-col gap-3 border border-orange-500/35">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-orange-500" />
-              Isolasi & Pembersihan Data TRIAL
-            </h2>
-            <p className="text-xs text-slate-500">
-              Total data simulasi TRIAL terdeteksi: <b className="text-orange-500">{totalTrialCount}</b> baris (terpisah dari data produksi)
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {isAdmin && (
-              <button type="button" onClick={() => setTrialModalOpen(true)} className="btn-danger text-xs" disabled={totalTrialCount === 0}>
-                <Trash2 className="w-4 h-4" /> HAPUS SEMUA DATA TRIAL
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-xs">
-          {Object.entries(trialCounts).map(([sheet, cnt]) => (
-            <div key={sheet} className="rounded-xl p-2 bg-slate-100/80 dark:bg-slate-900/70 flex items-center justify-between gap-1">
-              <span className="truncate text-slate-500">{sheet.replace('_Detail', '').replace('Master_', '')}</span>
-              <span className={`font-bold ${cnt > 0 ? 'text-orange-500' : 'text-slate-400'}`}>{cnt}</span>
+      {isAdmin && (
+        <GlassCard className="flex flex-col gap-3 border border-orange-500/35">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-orange-500" />
+                Isolasi & Pembersihan Data TRIAL
+              </h2>
+              <p className="text-xs text-slate-500">
+                Total data simulasi TRIAL terdeteksi: <b className="text-orange-500">{totalTrialCount}</b> baris (terpisah dari data produksi)
+              </p>
             </div>
-          ))}
-        </div>
-      </GlassCard>
+            <div className="flex flex-wrap gap-2">
+              {isAdmin && (
+                <button type="button" onClick={() => setTrialModalOpen(true)} className="btn-danger text-xs" disabled={totalTrialCount === 0}>
+                  <Trash2 className="w-4 h-4" /> HAPUS SEMUA DATA TRIAL
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-xs">
+            {Object.entries(trialCounts).map(([sheet, cnt]) => (
+              <div key={sheet} className="rounded-xl p-2 bg-slate-100/80 dark:bg-slate-900/70 flex items-center justify-between gap-1">
+                <span className="truncate text-slate-500">{sheet.replace('_Detail', '').replace('Master_', '')}</span>
+                <span className={`font-bold ${cnt > 0 ? 'text-orange-500' : 'text-slate-400'}`}>{cnt}</span>
+              </div>
+            ))}
+          </div>
+        </GlassCard>
+      )}
 
       {/* Preferensi & Keamanan */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -213,12 +217,14 @@ export const PengaturanPage: React.FC = () => {
               {theme === 'dark' ? <><Moon className="w-3.5 h-3.5" /> Gelap (Dark)</> : <><Sun className="w-3.5 h-3.5" /> Terang (Light)</>}
             </button>
           </div>
-          <div className="flex items-center justify-between text-xs">
-            <span>Reset Cache ke Data Awal (22 Wilayah Awal)</span>
-            <button type="button" onClick={() => { if (window.confirm('Reset cache lokal? Draf yang belum disinkron akan dibersihkan.')) resetLocalSnapshot(); }} className="btn-ghost text-xs text-rose-500">
-              <RotateCcw className="w-3.5 h-3.5" /> Reset Lokal
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex items-center justify-between text-xs">
+              <span>Reset Cache ke Data Awal (22 Wilayah Awal)</span>
+              <button type="button" onClick={() => { if (window.confirm("Reset cache lokal? Data Google Sheets tidak akan dihapus. Jika Mode Lokal, data operasional lokal akan dikosongkan. Reset dibatalkan jika masih ada draf belum tersinkron.")) resetLocalSnapshot(); }} className="btn-ghost text-xs text-rose-500">
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Lokal
+              </button>
+            </div>
+          )}
         </GlassCard>
 
         <GlassCard className="flex flex-col gap-3">

@@ -11,7 +11,7 @@ import { SummaryWilayahRecord } from '../types/housing';
 /** Global archive/legacy-summary page. Detail unit imports live inside Unit Wilayah Housing. */
 export const ImportExportPage: React.FC = () => {
   const { db, showTrial, queueUpsert } = useData();
-  const { canEdit } = useAuth();
+  const { isAdmin } = useAuth();
   const { toast } = useToast();
   const [markTrial, setMarkTrial] = useState(false);
   const [parsed, setParsed] = useState<ParsedImportResult | null>(null);
@@ -94,7 +94,7 @@ export const ImportExportPage: React.FC = () => {
           <input type="checkbox" checked={markTrial} onChange={(e) => setMarkTrial(e.target.checked)} className="h-4 w-4 accent-orange-500" />
           Tandai hasil impor sebagai data TRIAL
         </label>
-        {canEdit ? (
+        {isAdmin ? (
           <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-orange-500/40 bg-orange-500/5 p-5 text-center transition hover:bg-orange-500/10">
             <FileSpreadsheet className="h-7 w-7 text-orange-500" />
             <span className="text-xs font-bold text-orange-700 dark:text-orange-300">{parsing ? 'Membaca file Excel...' : 'Pilih File Rekap Lama (.xlsx / .xls)'}</span>

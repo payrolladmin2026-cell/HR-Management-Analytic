@@ -55,8 +55,8 @@ export function ResponsiveTable<T>({
 
   return (
     <div className="w-full min-w-0">
-      {/* === DESKTOP TABLE VIEW (md and up) === */}
-      <div className="hidden md:block glass-panel rounded-2xl overflow-hidden">
+      {/* === DESKTOP TABLE VIEW (large screens) === */}
+      <div className="hidden lg:block glass-panel rounded-2xl overflow-hidden">
         <div className="w-full overflow-x-auto">
           <table className="w-full text-sm border-collapse">
             <thead>
@@ -121,8 +121,8 @@ export function ResponsiveTable<T>({
         </div>
       </div>
 
-      {/* === MOBILE CARD VIEW (< md) — 100% ZERO HORIZONTAL SCROLL === */}
-      <div className="md:hidden flex flex-col gap-3 w-full">
+      {/* === MOBILE / TABLET CARD VIEW — avoid narrow, cramped tables === */}
+      <div className="lg:hidden flex flex-col gap-3 w-full">
         {visibleData.map((row) => {
           const k = keyExtractor(row);
           const trial = isTrialRow?.(row);
@@ -131,7 +131,7 @@ export function ResponsiveTable<T>({
             <div
               key={k}
               onClick={() => onRowClick?.(row)}
-              className={`glass-panel rounded-2xl p-3.5 w-full flex flex-col gap-2.5 ${
+              className={`glass-panel rounded-2xl p-3.5 w-full flex flex-col gap-2.5 touch-manipulation ${
                 onRowClick ? 'cursor-pointer active:scale-[0.99]' : ''
               } ${trial ? 'border-orange-500/40 bg-orange-500/[0.05]' : ''} transition`}
             >

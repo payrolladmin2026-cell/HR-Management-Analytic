@@ -14,6 +14,7 @@ import {
 } from '../types/housing';
 import { createInitialDatabase } from '../data/seedData';
 import {
+  getUserStorageScope,
   loadCachedDb,
   loadDraftQueue,
   loadShowTrial,
@@ -106,9 +107,14 @@ function applyChangesToDb(base: AppDatabase, changes: DraftChange[]): AppDatabas
 export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { session, isCloudMode, user } = useAuth();
   const { toast } = useToast();
+  const storageScope = getUserStorageScope(user);
 
-  const [baseDb, setBaseDb] = useState<AppDatabase>(() => loadCachedDb() || createInitialDatabase());
-  const [pendingChanges, setPendingChanges] = useState<DraftChange[]>(() => loadDraftQueue());
+  const [baseDb, setBaseDb] = useState<AppDatabase>(
+    () => loadCachedDb(storageScope) || createInitialDatabase()
+  );
+  const [pendingChanges, setPendingChanges] = useState<DraftChange[]>(
+    () => loadDraftQueue(storageScope)
+  );
 // Pengendali Auto Sync dan pencegah sinkronisasi bersamaan.
   const syncInFlightRef = useRef(false);
 
@@ -117,22 +123,23 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
 // Memicu pemeriksaan ulang Auto Sync.
   const [autoSyncRevision, setAutoSyncRevision] = useState(0);
-  const [showTrial, setShowTrialState] = useState<boolean>(() => loadShowTrial());
+  const [showTrial, setShowTrialState] = useState<boolean>(() => loadShowTrial(storageScope));
   const [cloudStatus, setCloudStatus] = useState<'local' | 'connected' | 'syncing' | 'error'>(
-    isCloudMode ? 'connected' : 'local'
+    isCloudMode ? 'syncing' : 'local'
   );
+  const [bootstrapReady, setBootstrapReady] = useState<boolean>(!isCloudMode);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [lastSyncResult, setLastSyncResult] = useState<SyncResultState | null>(null);
 
   const db = useMemo(() => applyChangesToDb(baseDb, pendingChanges), [baseDb, pendingChanges]);
 
   useEffect(() => {
-    saveCachedDb(baseDb);
-  }, [baseDb]);
+    saveCachedDb(baseDb, storageScope);
+  }, [baseDb, storageScope]);
 
   useEffect(() => {
-    saveDraftQueue(pendingChanges);
-  }, [pendingChanges]);
+    saveDraftQueue(pendingChanges, storageScope);
+  }, [pendingChanges, storageScope]);
 
   // Guard beforeunload saat ada draf belum disinkronkan
   useEffect(() => {
@@ -148,32 +155,41 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const setShowTrial = (v: boolean) => {
     setShowTrialState(v);
-    saveShowTrial(v);
+    saveShowTrial(v, storageScope);
   };
 
   const refreshFromCloud = useCallback(async () => {
     if (!isCloudMode || !session?.token) {
       setCloudStatus('local');
+      setBootstrapReady(true);
       return;
     }
+
+    // Tahan Auto Sync selama bootstrap berlangsung.
+    setBootstrapReady(false);
     setCloudStatus('syncing');
+
     const res = await bootstrapGas(session.token);
+
     if (!res.ok || !res.data) {
       setCloudStatus('error');
+      setBootstrapReady(false);
       toast(res.error || 'Gagal menarik data terbaru dari Google Sheets.', 'error');
       return;
     }
+
     const seed = createInitialDatabase();
     const d = res.data;
-    // Standar awal tetap menjadi master referensi. Perubahan/override yang ada di
-    // Google Sheets digabung berdasarkan ID agar satu edit tidak menghilangkan
-    // standar lain yang belum pernah ditulis ke sheet. Ini bukan data operasional.
+
+    // Standar awal tetap menjadi master referensi.
     const cloudTemplates = Array.isArray(d.inventoryTemplates) ? d.inventoryTemplates : [];
     const templateMap = new Map(seed.inventoryTemplates.map((item) => [item.id, item]));
+
     cloudTemplates.forEach((item) => {
       const existing = templateMap.get(item.id);
       templateMap.set(item.id, existing ? { ...existing, ...item } : item);
     });
+
     const merged: AppDatabase = {
       wilayah: Array.isArray(d.wilayah) ? d.wilayah : seed.wilayah,
       summaries: Array.isArray(d.summaries) ? d.summaries : [],
@@ -191,9 +207,12 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       users: Array.isArray(d.users) ? d.users : [],
       auditLogs: Array.isArray(d.auditLogs) ? d.auditLogs : [],
     };
+
     setBaseDb(merged);
     setCloudStatus('connected');
     setLastSyncedAt(new Date().toISOString());
+    setBootstrapReady(true);
+
     toast('Data berhasil diperbarui dari Google Sheets.', 'success');
   }, [isCloudMode, session?.token, toast]);
 
@@ -202,6 +221,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       void refreshFromCloud();
     } else {
       setCloudStatus('local');
+      setBootstrapReady(true);
     }
   }, [isCloudMode, session?.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -282,6 +302,21 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         failed: 0,
         message: 'Tidak ada perubahan untuk disimpan.',
         details: []
+      };
+    }
+
+    if (isCloudMode && !bootstrapReady) {
+      return {
+        ok: false,
+        total: snapshot.length,
+        success: 0,
+        failed: snapshot.length,
+        message: 'Data akun belum berhasil dimuat. Draf tetap disimpan dan belum dikirim.',
+        details: snapshot.map((change) => ({
+          label: change.label,
+          ok: false,
+          error: 'Menunggu bootstrap data akun.'
+        }))
       };
     }
 
@@ -553,6 +588,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   }, [
     isCloudMode,
+    bootstrapReady,
     pendingChanges,
     session?.token,
     toast,
@@ -564,7 +600,8 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
 
-    if (!isCloudMode || !session?.token) {
+    // Auto Sync tidak boleh berjalan sebelum bootstrap akun berhasil.
+    if (!isCloudMode || !session?.token || !bootstrapReady) {
       return;
     }
 
@@ -573,19 +610,14 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
-    // Jangan membuat request kedua ketika proses masih berjalan.
     if (syncInFlightRef.current) {
       return;
     }
 
-    // Beri jeda singkat agar perubahan dalam satu proses import
-    // terkumpul terlebih dahulu.
     const timer = window.setTimeout(() => {
-
       if (!syncInFlightRef.current) {
         void commitBatchSync();
       }
-
     }, 700);
 
     return () => {
@@ -596,6 +628,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     pendingChanges.length,
     autoSyncRevision,
     isCloudMode,
+    bootstrapReady,
     session?.token,
     commitBatchSync
   ]);
@@ -686,10 +719,25 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [isCloudMode, session?.token, toast, totalTrialCount, user]);
 
   const resetLocalSnapshot = useCallback(() => {
-    setPendingChanges([]);
+    if (syncInFlightRef.current) {
+      toast('Reset dibatalkan karena sinkronisasi sedang berlangsung.', 'warning');
+      return;
+    }
+
+    if (pendingChanges.length > 0) {
+      toast(`Reset dibatalkan. Masih ada ${pendingChanges.length} draf belum tersinkron. Simpan atau batalkan draf terlebih dahulu.`, 'warning');
+      return;
+    }
+
+    if (isCloudMode && session?.token) {
+      void refreshFromCloud();
+      toast('Cache lokal sedang dimuat ulang dari Google Sheets. Data server tidak dihapus.', 'info');
+      return;
+    }
+
     setBaseDb(createInitialDatabase());
-    toast('Cache lokal direset. Master 22 wilayah dan template tetap tersedia; data operasional kosong.', 'info');
-  }, [toast]);
+    toast('Cache Mode Lokal dikembalikan ke data awal. Data operasional lokal dikosongkan.', 'info');
+  }, [pendingChanges.length, isCloudMode, session?.token, refreshFromCloud, toast]);
 
   return (
     <DataDraftContext.Provider

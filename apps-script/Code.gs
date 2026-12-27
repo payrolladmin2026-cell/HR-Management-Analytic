@@ -514,6 +514,33 @@ function handleChangePassword_(user, oldPass, newPass) {
 // BOOTSTRAP READ
 // ============================================================================
 
+function isTrialRecord_(row) {
+  if (!row || typeof row !== 'object') return false;
+
+  var flag = String(
+    row.is_trial === undefined || row.is_trial === null
+      ? ''
+      : row.is_trial
+  ).trim().toLowerCase();
+
+  var batchId = String(
+    row.trial_batch_id === undefined || row.trial_batch_id === null
+      ? ''
+      : row.trial_batch_id
+  ).trim();
+
+  return ['true', '1', 'yes', 'ya'].indexOf(flag) !== -1 || batchId !== '';
+}
+
+function filterNonTrialForRole_(rows, role) {
+  var list = Array.isArray(rows) ? rows : [];
+
+  if (role === 'Admin') return list;
+
+  return list.filter(function (row) {
+    return !isTrialRecord_(row);
+  });
+}
 function handleBootstrap_(user) {
   const role = normalizeRole_(user.role);
   const access = effectiveWilayahAccess_(role, user.wilayah_akses);
@@ -528,7 +555,11 @@ function handleBootstrap_(user) {
     });
   }
 
-  const wilayah = filterByWilayah(readSheetObjects_('Master_Wilayah'))
+  function filterVisible(arr) {
+    return filterNonTrialForRole_(filterByWilayah(arr), role);
+  }
+
+  const wilayah = filterVisible(readSheetObjects_('Master_Wilayah'))
     .filter(function (row) { return String(row.status_aktif || 'Aktif').toLowerCase() === 'aktif'; });
 
   return {
@@ -536,20 +567,20 @@ function handleBootstrap_(user) {
     serverTime: new Date().toISOString(),
     data: {
       wilayah: wilayah,
-      summaries: filterByWilayah(readSheetObjects_('Summary_Wilayah')),
-      units: filterByWilayah(readSheetObjects_('Master_Unit')),
-      inventoryTemplates: (role === 'Admin' || role === 'HROPS') ? readSheetObjects_('Inventory_Standar') : [],
-      inventoryItems: filterByWilayah(readSheetObjects_('Inventory_Detail')),
-      kelayakanItems: filterByWilayah(readSheetObjects_('Kelayakan_Detail')),
+      summaries: filterVisible(readSheetObjects_('Summary_Wilayah')),
+      units: filterVisible(readSheetObjects_('Master_Unit')),
+      inventoryTemplates: (role === 'Admin' || role === 'HROPS') ? filterNonTrialForRole_(readSheetObjects_('Inventory_Standar'), role) : [],
+      inventoryItems: filterVisible(readSheetObjects_('Inventory_Detail')),
+      kelayakanItems: filterVisible(readSheetObjects_('Kelayakan_Detail')),
       // Konfigurasi bobot dibaca untuk kalkulasi skor operasional; UI pengelolaan tetap khusus Admin/HROPS.
-      kelayakanWeights: readSheetObjects_('Kelayakan_Standar_Bobot'),
-      penghuni: filterByWilayah(readSheetObjects_('Penghuni')),
-      visits: filterByWilayah(readSheetObjects_('Monitoring_Kunjungan')),
+      kelayakanWeights: filterNonTrialForRole_(readSheetObjects_('Kelayakan_Standar_Bobot'), role),
+      penghuni: filterVisible(readSheetObjects_('Penghuni')),
+      visits: ['Admin', 'HRPA', 'HROPS'].indexOf(role) !== -1 ? filterVisible(readSheetObjects_('Monitoring_Kunjungan')) : [],
       // Budget hanya tersedia untuk Admin dan HROPS; HROPS hanya baca di frontend/backend.
-      budgets: (role === 'Admin' || role === 'HROPS') ? filterByWilayah(readSheetObjects_('Budget_Perbaikan')) : [],
-      mapBlocks: filterByWilayah(readSheetObjects_('Map_Layout')),
-      repairRequests: filterByWilayah(readSheetObjects_('Repair_Requests')),
-      trialRegistry: readSheetObjects_('Trial_Registry'),
+      budgets: (role === 'Admin' || role === 'HROPS') ? filterVisible(readSheetObjects_('Budget_Perbaikan')) : [],
+      mapBlocks: filterVisible(readSheetObjects_('Map_Layout')),
+      repairRequests: filterVisible(readSheetObjects_('Repair_Requests')),
+      trialRegistry: role === 'Admin' ? readSheetObjects_('Trial_Registry') : [],
       users: role === 'Admin' ? sanitizeUsers_(readSheetObjects_('Users')) : [],
       auditLogs: role === 'Admin' ? readSheetObjects_('Audit_Log').slice(-150).reverse() : [],
     },
@@ -588,11 +619,70 @@ function handleBatchSync_(user, changes) {
         return;
       }
 
+      if (ch.collection === 'trialRegistry' && role !== 'Admin') {
+        failedCount++;
+        results.push({
+          id: ch.id,
+          collection: ch.collection,
+          op: ch.op,
+          ok: false,
+          error: 'Trial Registry hanya dapat dikelola oleh Admin.'
+        });
+        return;
+      }
+
       const payload = ch.data || {};
       let kode = String(payload.kode_wilayah || ch.kode_wilayah || '').trim().toUpperCase();
-      if (ch.op === 'delete' && ch.collection !== 'wilayah') {
-        const existingRecord = readSheetObjects_(sheetName).find(function (row) { return String(row.id || '') === String(ch.recordId || ''); });
-        if (existingRecord) kode = String(existingRecord.kode_wilayah || '').trim().toUpperCase();
+      let existingRecord = null;
+
+      const targetRecordId = String(
+        ch.op === 'delete'
+          ? (ch.recordId || '')
+          : (payload.id || ch.recordId || '')
+      ).trim();
+
+      if (
+        ch.collection !== 'wilayah' &&
+        targetRecordId &&
+        (role !== 'Admin' || ch.op === 'delete')
+      ) {
+        existingRecord = readSheetObjects_(sheetName).find(function (row) {
+          return String(row.id || '') === targetRecordId;
+        }) || null;
+      }
+
+      if (ch.op === 'delete' && existingRecord) {
+        kode = String(existingRecord.kode_wilayah || '').trim().toUpperCase();
+      }
+
+      if (
+        role !== 'Admin' &&
+        (isTrialRecord_(payload) || isTrialRecord_(existingRecord))
+      ) {
+        failedCount++;
+        results.push({
+          id: ch.id,
+          collection: ch.collection,
+          op: ch.op,
+          ok: false,
+          error: 'Data TRIAL hanya dapat diubah atau dihapus oleh Admin.'
+        });
+        return;
+      }
+
+      if (
+        ch.collection === 'visits' &&
+        ['Admin', 'HRPA', 'HROPS'].indexOf(role) === -1
+      ) {
+        failedCount++;
+        results.push({
+          id: ch.id,
+          collection: ch.collection,
+          op: ch.op,
+          ok: false,
+          error: 'Riwayat Kunjungan hanya dapat dikelola oleh Admin, HRPA, dan HROPS.'
+        });
+        return;
       }
 
       if (['inventoryTemplates', 'kelayakanWeights'].indexOf(ch.collection) !== -1 && role !== 'Admin') {

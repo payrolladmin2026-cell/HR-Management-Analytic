@@ -128,7 +128,11 @@ export function summarizeInventoryUnit(items: InventoryDetailItem[], masterTotal
 }
 
 /**
- * Validasi baris kelayakan bangunan (mengatasi bug Excel >100% seperti C5 & D10).
+ * Validasi kondisi fisik rumah menggunakan tiga kategori:
+ * Rusak Berat, Rusak Ringan, dan Baik.
+ *
+ * Data lama pada field rusak_sedang tidak dihapus otomatis.
+ * Record yang masih memiliki nilai tersebut harus diperiksa ulang.
  */
 export function validateKelayakanRow(item: KelayakanDetailItem): {
   sum: number;
@@ -137,11 +141,20 @@ export function validateKelayakanRow(item: KelayakanDetailItem): {
 } {
   const jumlah = Math.max(0, Number(item.jumlah) || 0);
   const rb = Math.max(0, Number(item.rusak_berat) || 0);
-  const rs = Math.max(0, Number(item.rusak_sedang) || 0);
   const rr = Math.max(0, Number(item.rusak_ringan) || 0);
-  const b = Math.max(0, Number(item.baik) || 0);
-  const sum = rb + rs + rr + b;
-  return { sum, isValid: sum === jumlah, diff: sum - jumlah };
+  const baik = Math.max(0, Number(item.baik) || 0);
+  const legacy = Math.max(0, Number(item.rusak_sedang) || 0);
+
+  const sum = rb + rr + baik;
+
+  const integerValues = [jumlah, rb, rr, baik, legacy]
+    .every(Number.isSafeInteger);
+
+  return {
+    sum,
+    isValid: integerValues && sum === jumlah && legacy === 0,
+    diff: sum - jumlah,
+  };
 }
 
 export function summarizeKelayakanUnit(items: KelayakanDetailItem[]) {
@@ -152,31 +165,36 @@ export function summarizeKelayakanUnit(items: KelayakanDetailItem[]) {
   let totalBaik = 0;
   let invalidRows = 0;
 
-  items.forEach((it) => {
-    const v = validateKelayakanRow(it);
-    if (!v.isValid) invalidRows++;
-    totalJumlah += Math.max(0, Number(it.jumlah) || 0);
-    totalRb += Math.max(0, Number(it.rusak_berat) || 0);
-    totalRs += Math.max(0, Number(it.rusak_sedang) || 0);
-    totalRr += Math.max(0, Number(it.rusak_ringan) || 0);
-    totalBaik += Math.max(0, Number(it.baik) || 0);
+  items.forEach((item) => {
+    if (!validateKelayakanRow(item).isValid) {
+      invalidRows++;
+    }
+
+    totalJumlah += Math.max(0, Number(item.jumlah) || 0);
+    totalRb += Math.max(0, Number(item.rusak_berat) || 0);
+    totalRr += Math.max(0, Number(item.rusak_ringan) || 0);
+    totalRs += Math.max(0, Number(item.rusak_sedang) || 0);
+    totalBaik += Math.max(0, Number(item.baik) || 0);
   });
 
-  const denom = Math.max(totalJumlah, 1);
+  const percentage = (value: number) =>
+    totalJumlah > 0 ? (value / totalJumlah) * 100 : 0;
+
   return {
     totalJumlah,
     totalRb,
     totalRr,
     totalRs,
     totalBaik,
-    pctRb: Math.min(100, (totalRb / denom) * 100),
-    pctRr: Math.min(100, (totalRr / denom) * 100),
-    pctRs: Math.min(100, (totalRs / denom) * 100),
-    pctBaik: Math.min(100, (totalBaik / denom) * 100),
+
+    pctRb: percentage(totalRb),
+    pctRr: percentage(totalRr),
+    pctRs: percentage(totalRs),
+    pctBaik: percentage(totalBaik),
+
     invalidRows,
   };
 }
-
 /** Kode wilayah baru harus mengikuti master K00; nama badan usaha tidak diterjemahkan otomatis. */
 export function deriveWilayahCodeFromRaw(raw: string): string {
   const clean = String(raw || '').trim().toUpperCase();

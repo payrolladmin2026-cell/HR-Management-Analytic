@@ -148,6 +148,99 @@ interface SceneRuntime {
   previewGroup: THREE.Group | null;
 }
 
+interface BuilderCameraSnapshot {
+  viewMode: '3d' | '2d';
+  position: [number, number, number];
+  target: [number, number, number];
+  zoom: number;
+  orthoTop?: number;
+}
+
+
+// ============================================================
+// LABEL JUMLAH PENGHUNI DI ATAS RUMAH (MODE VIEW)
+// ============================================================
+
+function createOccupancyBadge(activeResidents: number, capacity: number): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 384;
+  canvas.height = 144;
+
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x64748b }));
+  }
+
+  const overCapacity = capacity > 0 && activeResidents > capacity;
+  const full = capacity > 0 && activeResidents >= capacity && !overCapacity;
+  const partial = activeResidents > 0 && !full && !overCapacity;
+
+  const fill = overCapacity
+    ? '#fee2e2'
+    : full
+      ? '#dcfce7'
+      : partial
+        ? '#fef3c7'
+        : '#e2e8f0';
+  const stroke = overCapacity
+    ? '#dc2626'
+    : full
+      ? '#059669'
+      : partial
+        ? '#d97706'
+        : '#64748b';
+  const foreground = overCapacity
+    ? '#991b1b'
+    : full
+      ? '#065f46'
+      : partial
+        ? '#92400e'
+        : '#334155';
+
+  const radius = 34;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.beginPath();
+  context.moveTo(radius, 8);
+  context.lineTo(canvas.width - radius, 8);
+  context.quadraticCurveTo(canvas.width - 8, 8, canvas.width - 8, radius);
+  context.lineTo(canvas.width - 8, canvas.height - radius);
+  context.quadraticCurveTo(canvas.width - 8, canvas.height - 8, canvas.width - radius, canvas.height - 8);
+  context.lineTo(radius, canvas.height - 8);
+  context.quadraticCurveTo(8, canvas.height - 8, 8, canvas.height - radius);
+  context.lineTo(8, radius);
+  context.quadraticCurveTo(8, 8, radius, 8);
+  context.closePath();
+  context.fillStyle = fill;
+  context.fill();
+  context.lineWidth = 8;
+  context.strokeStyle = stroke;
+  context.stroke();
+
+  context.fillStyle = foreground;
+  context.font = 'bold 66px Arial, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillText(`${activeResidents}/${Math.max(0, capacity)}`, canvas.width / 2, canvas.height / 2 + 2);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(1.38, 0.52, 1);
+  sprite.renderOrder = 50;
+  // Badge tidak boleh menghalangi raycast pemilihan rumah.
+  sprite.raycast = () => undefined;
+  return sprite;
+}
+
 
 // ============================================================
 // SNAP POSISI GRID
@@ -501,6 +594,10 @@ export const BuilderMapPage: React.FC = () => {
   const runtimeRef =
     useRef<SceneRuntime | null>(null);
 
+  // Menjaga sudut kamera, target, dan zoom saat scene dirender ulang
+  // setelah objek dipindahkan atau data Builder berubah.
+  const cameraSnapshotRef = useRef<BuilderCameraSnapshot | null>(null);
+
   const dragRef = useRef<{
     id: string;
     pointerId: number;
@@ -819,10 +916,11 @@ useEffect(() => {
 
   const selectedUnit = useMemo(() => {
 
-    if (!selected?.unit_id) return null;
+    const linkedUnitId = selected?.unit_id || selected?.objek_id;
+    if (!linkedUnitId) return null;
 
     return db.units.find(
-      (u) => u.id === selected.unit_id
+      (u) => u.id === linkedUnitId
     ) || null;
 
   }, [
@@ -868,6 +966,15 @@ useEffect(() => {
       showTrial
     ]
   );
+
+  const activeResidentsByUnit = useMemo(() => {
+    const counts = new Map<string, number>();
+    db.penghuni.forEach((resident) => {
+      if (resident.status_huni !== 'Aktif' || (!showTrial && resident.is_trial)) return;
+      counts.set(resident.unit_id, (counts.get(resident.unit_id) || 0) + 1);
+    });
+    return counts;
+  }, [db.penghuni, showTrial]);
 
 
   // ==========================================================
@@ -923,6 +1030,7 @@ useEffect(() => {
       runtime.camera.right = size * aspect;
       runtime.camera.top = size;
       runtime.camera.bottom = -size;
+      runtime.camera.zoom = 1;
 
       runtime.camera.updateProjectionMatrix();
 
@@ -1140,6 +1248,25 @@ useEffect(() => {
 
     }
 
+    // Jika scene dibuat ulang karena data layout berubah, pulihkan persis
+    // posisi kamera, titik fokus, dan zoom sebelumnya selama mode sama.
+    const savedCamera = cameraSnapshotRef.current;
+    if (savedCamera && savedCamera.viewMode === viewMode) {
+      camera.position.fromArray(savedCamera.position);
+      controls.target.fromArray(savedCamera.target);
+      if (camera instanceof THREE.OrthographicCamera) {
+        const verticalFrustum = savedCamera.orthoTop ?? camera.top;
+        camera.top = verticalFrustum;
+        camera.bottom = -verticalFrustum;
+        camera.left = -verticalFrustum * (width / height);
+        camera.right = verticalFrustum * (width / height);
+        camera.zoom = savedCamera.zoom;
+      }
+      camera.lookAt(controls.target);
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
 
     // ========================================================
     // BUAT OBJEK PERMANEN
@@ -1150,6 +1277,19 @@ useEffect(() => {
     blocks.forEach((block) => {
 
       const group = createBlockGroup(block);
+
+      // Badge penghuni hanya muncul pada mode View, tidak pada Edit/Build.
+      if (!editMode && block.jenis_objek === 'rumah' && (block.unit_id || block.objek_id)) {
+        const linkedUnitId = block.unit_id || block.objek_id;
+        const unit = realUnits.find((item) => item.id === linkedUnitId);
+        if (unit) {
+          const dimension = HOUSE_DIMENSIONS[unit.tipe_rumah || block.tipe_rumah || 'E'];
+          const activeCount = activeResidentsByUnit.get(unit.id) || 0;
+          const badge = createOccupancyBadge(activeCount, Number(unit.kapasitas || 0));
+          badge.position.set(0, dimension.height + dimension.roofHeight + 0.36, 0);
+          group.add(badge);
+        }
+      }
 
       scene.add(group);
 
@@ -1230,12 +1370,13 @@ useEffect(() => {
 
       } else {
 
-        const frustum = 15;
-
-        camera.left = -frustum * (w / h);
-        camera.right = frustum * (w / h);
-        camera.top = frustum;
-        camera.bottom = -frustum;
+        // Pertahankan ukuran tampilan/zoom yang sedang dipakai.
+        // Hanya sesuaikan lebar berdasarkan rasio layar baru.
+        const verticalFrustum = Math.max(0.01, camera.top);
+        camera.left = -verticalFrustum * (w / h);
+        camera.right = verticalFrustum * (w / h);
+        camera.top = verticalFrustum;
+        camera.bottom = -verticalFrustum;
 
       }
 
@@ -1770,6 +1911,15 @@ useEffect(() => {
         onPointerUp
       );
 
+      // Simpan sudut/target/zoom sebelum scene lama dibongkar.
+      cameraSnapshotRef.current = {
+        viewMode,
+        position: camera.position.toArray() as [number, number, number],
+        target: controls.target.toArray() as [number, number, number],
+        zoom: camera.zoom,
+        orthoTop: camera instanceof THREE.OrthographicCamera ? camera.top : undefined
+      };
+
       controls.dispose();
 
       scene.traverse((object) => {
@@ -1782,12 +1932,16 @@ useEffect(() => {
 
         if (Array.isArray(mesh.material)) {
 
-          mesh.material.forEach(
-            (material) => material.dispose()
-          );
+          mesh.material.forEach((material) => {
+            const materialWithMap = material as THREE.Material & { map?: THREE.Texture | null };
+            materialWithMap.map?.dispose();
+            material.dispose();
+          });
 
         } else if (mesh.material) {
 
+          const materialWithMap = mesh.material as THREE.Material & { map?: THREE.Texture | null };
+          materialWithMap.map?.dispose();
           mesh.material.dispose();
 
         }
@@ -1808,7 +1962,10 @@ useEffect(() => {
     blocks,
     placementBlock,
     pushUndo,
-    queueUpsert
+    queueUpsert,
+    editMode,
+    realUnits,
+    activeResidentsByUnit
   ]);
 
 
@@ -2249,7 +2406,7 @@ useEffect(() => {
     Boolean(
       selected &&
       selected.jenis_objek === 'rumah' &&
-      selected.unit_id &&
+      (selected.unit_id || selected.objek_id) &&
       !editMode
     );
 
@@ -2751,7 +2908,7 @@ useEffect(() => {
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-slate-500">
 
             <span>
-              Klik objek untuk memilih tanpa popup.
+              Klik objek untuk memilih; popup detail hanya muncul pada mode View.
             </span>
 
             <span>
@@ -2823,10 +2980,20 @@ useEffect(() => {
           tabIndex={0}
           className={`w-full touch-none rounded-xl bg-[#e8efed] outline-none focus:ring-2 focus:ring-emerald-500/40 ${
             isMapFullscreen
-              ? 'h-[calc(100vh-430px)] min-h-[300px]'
-              : 'h-[420px] sm:h-[560px]'
+              ? 'h-[calc(100dvh-430px)] min-h-[300px]'
+              : 'h-[min(58dvh,460px)] min-h-[300px] sm:h-[560px]'
           }`}
         />
+
+        {!editMode && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2 text-[10px] text-slate-500">
+            <span className="font-bold text-slate-600 dark:text-slate-300">Indikator penghuni:</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-500" /> Kosong</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> Belum penuh</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Penuh</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-600" /> Melebihi kapasitas</span>
+          </div>
+        )}
 
         <div className="flex flex-col gap-2 px-2 pb-2 pt-3 text-[10px] text-slate-500 sm:flex-row sm:items-center sm:justify-between">
 
@@ -2943,6 +3110,7 @@ useEffect(() => {
             : ''
         }
         maxWidthClass="max-w-2xl"
+        portalTarget={isMapFullscreen ? builderFullscreenRef.current : undefined}
       >
 
         {selected && selectedUnit && (

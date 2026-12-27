@@ -10,7 +10,8 @@ export const Modal: React.FC<{
   children: React.ReactNode;
   maxWidthClass?: string;
   footer?: React.ReactNode;
-}> = ({ open, onClose, title, subtitle, children, maxWidthClass = 'max-w-xl', footer }) => {
+  portalTarget?: Element | DocumentFragment | null;
+}> = ({ open, onClose, title, subtitle, children, maxWidthClass = 'max-w-xl', footer, portalTarget }) => {
   useEffect(() => {
     if (!open) return;
     const previousOverflow = document.body.style.overflow;
@@ -64,6 +65,6 @@ export const Modal: React.FC<{
         {footer && <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200/80 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/60 sm:px-5">{footer}</footer>}
       </section>
     </div>,
-    document.body
+    portalTarget || document.body
   );
 };

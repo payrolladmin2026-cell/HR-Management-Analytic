@@ -27,7 +27,8 @@ export const MonitoringPage: React.FC = () => {
   const { db, showTrial, queueUpsert } = useData();
   const { canEdit, isAdmin, user, canAccessWilayah } = useAuth();
   const canViewBudget = isAdmin || user?.role === 'HROPS';
-  const [tab, setTab] = useState<'visits' | 'budget' | 'repairs'>('visits');
+  const canViewVisits = isAdmin || user?.role === 'HRPA' || user?.role === 'HROPS';
+  const [tab, setTab] = useState<'visits' | 'budget' | 'repairs'>(canViewVisits ? 'visits' : 'repairs');
   const [visitModal, setVisitModal] = useState(false);
   const [visitStep, setVisitStep] = useState<'region' | 'type' | 'unit' | 'form'>('region');
   const [visitWilayah, setVisitWilayah] = useState<string | null>(null);
@@ -132,9 +133,9 @@ export const MonitoringPage: React.FC = () => {
   return (
     <div className="flex flex-col gap-4">
       <div className="inline-flex flex-wrap rounded-2xl p-1 glass-panel gap-1 self-start">
-        <button type="button" onClick={() => setTab('visits')} className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${tab === 'visits' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>
+        {canViewVisits && <button type="button" onClick={() => setTab('visits')} className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${tab === 'visits' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>
           <CalendarClock className="w-3.5 h-3.5" /> Visit HR Ops
-        </button>
+        </button>}
         {canViewBudget && <button type="button" onClick={() => setTab('budget')} className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${tab === 'budget' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>
           <Wallet className="w-3.5 h-3.5" /> Monitoring Budget
         </button>}
@@ -143,7 +144,7 @@ export const MonitoringPage: React.FC = () => {
         </button>
       </div>
 
-      {tab === 'visits' && (
+      {tab === 'visits' && canViewVisits && (
         <>
           <GlassCard className="!p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>

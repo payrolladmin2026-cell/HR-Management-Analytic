@@ -14,11 +14,11 @@ import { APP_CONFIG } from '../config/appConfig';
 import { KELAYAKAN_COMPONENTS } from '../data/templates';
 import {
   buildUid, calcInventoryItemAchievement, fmtPct, summarizeInventoryUnit,
-  validateKelayakanRow
+  summarizeKelayakanUnit, validateKelayakanRow
 } from '../services/analytics';
 import {
   HouseType, UnitRecord, InventoryDetailItem, InventoryTemplateItem,
-  KelayakanDetailItem, KelayakanWeightItem, PenghuniRecord, CollectionKey
+  KelayakanDetailItem, PenghuniRecord, CollectionKey
 } from '../types/housing';
 
 type ModuleKey = 'perumahan' | 'inventaris' | 'kelayakan' | 'penghuni';
@@ -82,6 +82,28 @@ const n = (v: unknown) => {
   return Number.isFinite(out) ? Math.max(0, out) : 0;
 };
 
+const formatPctId = (value: number) =>
+  `${(Number.isFinite(value) ? value : 0).toLocaleString('id-ID', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })}%`;
+
+// Validasi angka bilangan bulat non-negatif dari Excel.
+const parseOptionalCount = (value: unknown): number | null => {
+  const raw = clean(value);
+
+  // Kolom kosong dianggap 0 agar template lama tetap kompatibel.
+  if (!raw) return 0;
+
+  const parsed = Number(raw.replace(',', '.'));
+
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    return null;
+  }
+
+  return parsed;
+};
+
 export const UnitWilayahHousingPage: React.FC<{
   initialWilayah?: string | null;
   onOpenQrPublic: (qrId: string) => void;
@@ -119,7 +141,7 @@ export const UnitWilayahHousingPage: React.FC<{
 
   const [kelayakanModal, setKelayakanModal] = useState<KelayakanDetailItem | null>(null);
 
-  const [kelWeightModal, setKelWeightModal] = useState<string | null>(null);
+
 
   const [penghuniModal, setPenghuniModal] = useState(false);
 
@@ -145,37 +167,30 @@ export const UnitWilayahHousingPage: React.FC<{
     nomor_rumah: '',
     tipe_rumah: 'D' as HouseType,
     kategori_mess: 'Mess Staff / Couple',
-    jumlah_kamar: 2,
-    jumlah_km: 1,
-    kapasitas: 2,
+    jumlah_kamar: '2',
+    jumlah_km: '1',
+    kapasitas: '2',
     jarak_pabrik: '',
     status_unit: 'Kosong' as UnitRecord['status_unit'],
     catatan: ''
   });
 
   const [invForm, setInvForm] = useState({
-    qty_baik: 0,
-    qty_service: 0,
-    qty_rusak: 0,
-    qty_hilang: 0,
+    qty_baik: '0',
+    qty_service: '0',
+    qty_rusak: '0',
+    qty_hilang: '0',
     keterangan: ''
   });
 
   const [kelForm, setKelForm] = useState({
-    baik: 0,
-    rusak_ringan: 0,
-    rusak_sedang: 0,
-    rusak_berat: 0,
+    rusak_berat: '0',
+    rusak_ringan: '0',
+    baik: '0',
     keterangan: ''
   });
 
-  const [kelWeightForm, setKelWeightForm] = useState({
-    bobot: 0,
-    skor_baik: 0,
-    skor_rusak_ringan: 0,
-    skor_rusak_sedang: 0,
-    skor_rusak_berat: 0
-  });
+
 
   const [pghForm, setPghForm] = useState({
     nik: '',
@@ -189,8 +204,8 @@ export const UnitWilayahHousingPage: React.FC<{
   const [templateForm, setTemplateForm] = useState({
     spesifikasi: '',
     masa_pakai: '',
-    qty_standar: 1,
-    bobot: 0,
+    qty_standar: '1',
+    bobot: '0',
     status_wajib: 'Need To Have' as InventoryTemplateItem['status_wajib']
   });
 
@@ -228,6 +243,16 @@ export const UnitWilayahHousingPage: React.FC<{
     [db.units, wilayah, type, showTrial]
   );
 
+  // Pada modul Kelayakan, jika hanya ada satu unit pada wilayah + tipe yang
+  // sedang dibuka, gunakan unit tersebut sebagai konteks rekap tanpa
+  // menghilangkan kartu pilih unit. Jika unit lebih dari satu, pengguna
+  // tetap harus memilih kartu agar rekap tidak mencampur beberapa rumah.
+  const kelayakanDisplayUnit = useMemo(() => {
+    if (selectedUnit) return selectedUnit;
+    if (module !== 'kelayakan' || !wilayah || !type) return null;
+    return moduleUnits.length === 1 ? moduleUnits[0] : null;
+  }, [selectedUnit, module, wilayah, type, moduleUnits]);
+
   const unitsInRegion = useMemo(
     () =>
       db.units.filter(
@@ -262,14 +287,14 @@ export const UnitWilayahHousingPage: React.FC<{
 
   const kelayakanForUnit = useMemo(
     () =>
-      selectedUnit
+      kelayakanDisplayUnit
         ? db.kelayakanItems.filter(
             (k) =>
-              k.unit_id === selectedUnit.id &&
+              k.unit_id === kelayakanDisplayUnit.id &&
               (showTrial || !k.is_trial)
           )
         : [],
-    [db.kelayakanItems, selectedUnit, showTrial]
+    [db.kelayakanItems, kelayakanDisplayUnit, showTrial]
   );
 
   const penghuniForUnit = useMemo(
@@ -377,9 +402,9 @@ export const UnitWilayahHousingPage: React.FC<{
       nomor_rumah: '',
       tipe_rumah: type || 'D',
       kategori_mess: 'Mess Staff / Couple',
-      jumlah_kamar: 2,
-      jumlah_km: 1,
-      kapasitas: 2,
+      jumlah_kamar: '2',
+      jumlah_km: '1',
+      kapasitas: '2',
       jarak_pabrik: '',
       status_unit: 'Kosong',
       catatan: ''
@@ -395,9 +420,9 @@ export const UnitWilayahHousingPage: React.FC<{
       nomor_rumah: u.nomor_rumah,
       tipe_rumah: u.tipe_rumah,
       kategori_mess: u.kategori_mess,
-      jumlah_kamar: u.jumlah_kamar,
-      jumlah_km: u.jumlah_km,
-      kapasitas: u.kapasitas,
+      jumlah_kamar: String(u.jumlah_kamar ?? 0),
+      jumlah_km: String(u.jumlah_km ?? 0),
+      kapasitas: String(u.kapasitas ?? 0),
       jarak_pabrik: u.jarak_pabrik,
       status_unit: u.status_unit,
       catatan: u.catatan
@@ -527,10 +552,10 @@ export const UnitWilayahHousingPage: React.FC<{
     setInventoryModal(item);
 
     setInvForm({
-      qty_baik: item.qty_baik,
-      qty_service: item.qty_service,
-      qty_rusak: item.qty_rusak,
-      qty_hilang: item.qty_hilang,
+      qty_baik: String(item.qty_baik ?? 0),
+      qty_service: String(item.qty_service ?? 0),
+      qty_rusak: String(item.qty_rusak ?? 0),
+      qty_hilang: String(item.qty_hilang ?? 0),
       keterangan: item.keterangan
     });
   };
@@ -622,10 +647,9 @@ export const UnitWilayahHousingPage: React.FC<{
     setKelayakanModal(item);
 
     setKelForm({
-      baik: item.baik,
-      rusak_ringan: item.rusak_ringan,
-      rusak_sedang: item.rusak_sedang || 0,
-      rusak_berat: item.rusak_berat,
+      rusak_berat: String(item.rusak_berat ?? 0),
+      rusak_ringan: String(item.rusak_ringan ?? 0),
+      baik: String(item.baik ?? 0),
       keterangan: item.keterangan
     });
   };
@@ -635,26 +659,31 @@ export const UnitWilayahHousingPage: React.FC<{
 
     if (!kelayakanModal) return;
 
-    const baik = n(kelForm.baik);
-    const ringan = n(kelForm.rusak_ringan);
-    const sedang = n(kelForm.rusak_sedang);
     const berat = n(kelForm.rusak_berat);
+    const ringan = n(kelForm.rusak_ringan);
+    const baik = n(kelForm.baik);
 
     if (
-      baik + ringan + sedang + berat !== kelayakanModal.jumlah
+      ![berat, ringan, baik].every(Number.isSafeInteger)
     ) {
+      window.alert('Jumlah kondisi harus berupa bilangan bulat.');
+      return;
+    }
+
+    if (berat + ringan + baik !== kelayakanModal.jumlah) {
       window.alert(
-        `Jumlah kondisi harus sama dengan standar ${kelayakanModal.jumlah}.`
+        `Jumlah ketiga kondisi harus sama dengan standar ${kelayakanModal.jumlah}.`
       );
       return;
     }
 
-    const updated = {
+    const updated: KelayakanDetailItem = {
       ...kelayakanModal,
-      baik,
-      rusak_ringan: ringan,
-      rusak_sedang: sedang,
       rusak_berat: berat,
+      rusak_ringan: ringan,
+      baik,
+      // Setelah diperiksa ulang, data menggunakan tiga kondisi.
+      rusak_sedang: 0,
       keterangan: kelForm.keterangan.trim(),
       tanggal_cek: new Date().toISOString().slice(0, 10)
     };
@@ -663,105 +692,11 @@ export const UnitWilayahHousingPage: React.FC<{
       'kelayakanItems',
       updated,
       `Kelayakan ${updated.nomor_rumah} · ${updated.komponen}`,
-      `Baik ${baik}, RR ${ringan}, RS ${sedang}, RB ${berat}`
+      `RB ${berat}, RR ${ringan}, Baik ${baik}`
     );
 
     setKelayakanModal(null);
   };
-
-
-  // ============================================================
-  // BOBOT KELAYAKAN
-  // ============================================================
-
-  const openKelWeight = (komponen: string) => {
-    if (!selectedUnit) return;
-
-    const existing = db.kelayakanWeights.find(
-      (w) =>
-        w.tipe_rumah === selectedUnit.tipe_rumah &&
-        w.komponen.toLowerCase() === komponen.toLowerCase()
-    );
-
-    setKelWeightForm(
-      existing
-        ? {
-            bobot: existing.bobot,
-            skor_baik: existing.skor_baik,
-            skor_rusak_ringan: existing.skor_rusak_ringan,
-            skor_rusak_sedang: existing.skor_rusak_sedang || 0,
-            skor_rusak_berat: existing.skor_rusak_berat
-          }
-        : {
-            bobot: 0,
-            skor_baik: 0,
-            skor_rusak_ringan: 0,
-            skor_rusak_sedang: 0,
-            skor_rusak_berat: 0
-          }
-    );
-
-    setKelWeightModal(komponen);
-  };
-
-  const saveKelWeight = (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!selectedUnit || !kelWeightModal) return;
-
-    const values = [
-      kelWeightForm.bobot,
-      kelWeightForm.skor_baik,
-      kelWeightForm.skor_rusak_ringan,
-      kelWeightForm.skor_rusak_sedang,
-      kelWeightForm.skor_rusak_berat
-    ].map(n);
-
-    if (
-      values[0] <= 0 ||
-      values[0] > 100 ||
-      values.slice(1).some((v) => v > 100)
-    ) {
-      window.alert(
-        'Bobot harus lebih dari 0 sampai 100 dan nilai skor setiap kondisi berada pada rentang 0 sampai 100.'
-      );
-      return;
-    }
-
-    const existing = db.kelayakanWeights.find(
-      (w) =>
-        w.tipe_rumah === selectedUnit.tipe_rumah &&
-        w.komponen.toLowerCase() === kelWeightModal.toLowerCase()
-    );
-
-    const record: KelayakanWeightItem = {
-      id:
-        existing?.id ||
-        buildUid(`KELW-${selectedUnit.tipe_rumah}`),
-      tipe_rumah: selectedUnit.tipe_rumah,
-      komponen: kelWeightModal,
-      bobot: values[0],
-      skor_baik: values[1],
-      skor_rusak_ringan: values[2],
-      skor_rusak_sedang: values[3],
-      skor_rusak_berat: values[4],
-      updated_at: new Date().toISOString(),
-    };
-
-    queueUpsert(
-      'kelayakanWeights',
-      record,
-      `Bobot kelayakan ${record.tipe_rumah} · ${record.komponen}`,
-      `Bobot ${record.bobot}%`
-    );
-
-    setKelWeightModal(null);
-  };
-
-
-  // ============================================================
-  // DATA PENGHUNI
-  // ============================================================
 
   const savePenghuni = (e: React.FormEvent) => {
     e.preventDefault();
@@ -825,6 +760,8 @@ export const UnitWilayahHousingPage: React.FC<{
         'Wilayah',
         'Tipe Rumah',
         'Nomor Rumah',
+        'Jumlah Kamar',
+        'Jumlah Kamar Mandi',
         'Keterangan'
       ]);
     }
@@ -880,10 +817,9 @@ export const UnitWilayahHousingPage: React.FC<{
         'Tipe Rumah',
         'Nomor Rumah',
         'Komponen',
-        'Baik',
-        'Rusak Ringan',
-        'Rusak Sedang',
         'Rusak Berat',
+        'Rusak Ringan',
+        'Baik',
         'Keterangan'
       ]);
 
@@ -906,7 +842,6 @@ export const UnitWilayahHousingPage: React.FC<{
               u.tipe_rumah,
               u.nomor_rumah,
               c.komponen,
-              0,
               0,
               0,
               0,
@@ -975,7 +910,7 @@ export const UnitWilayahHousingPage: React.FC<{
       ['Satu file dapat berisi satu wilayah atau beberapa wilayah.'],
       ['Jangan mengubah nama header pada baris pertama.'],
       ['Untuk Inventaris, Kelayakan, dan Penghuni, unit rumah harus sudah terdaftar terlebih dahulu.'],
-      ['Standar inventaris, komponen kelayakan, dan bobot akan dicocokkan otomatis dengan master aplikasi.'],
+      ['Standar inventaris tetap mengikuti master Inventaris. Kelayakan menggunakan tiga kondisi: Rusak Berat, Rusak Ringan, dan Baik.'],
       ['Isi kolom jumlah dengan angka. Kosongkan jika tidak ada.'],
       ['Import akan divalidasi dan ditampilkan sebagai pratinjau sebelum masuk ke draf.'],
     ]);
@@ -1016,12 +951,12 @@ export const UnitWilayahHousingPage: React.FC<{
         'Tipe Rumah': u.tipe_rumah,
         'Nomor Rumah': u.nomor_rumah,
         'Kategori Mess': u.kategori_mess,
-        Kamar: u.jumlah_kamar,
-        'Kamar Mandi': u.jumlah_km,
-        Kapasitas: u.kapasitas,
+        'Jumlah Kamar': u.jumlah_kamar,
+        'Jumlah Kamar Mandi': u.jumlah_km,
+        'Kapasitas': u.kapasitas,
         'Jarak Pabrik': u.jarak_pabrik,
-        Status: u.status_unit,
-        Keterangan: u.catatan
+        'Status': u.status_unit,
+        'Keterangan': u.catatan
       }));
     }
 
@@ -1058,10 +993,9 @@ export const UnitWilayahHousingPage: React.FC<{
           'Tipe Rumah': x.tipe_rumah,
           'Nomor Rumah': x.nomor_rumah,
           Komponen: x.komponen,
-          Baik: x.baik,
-          'Rusak Ringan': x.rusak_ringan,
-          'Rusak Sedang': x.rusak_sedang || 0,
           'Rusak Berat': x.rusak_berat,
+          'Rusak Ringan': x.rusak_ringan,
+          Baik: x.baik,
           Keterangan: x.keterangan
         }));
     }
@@ -1734,24 +1668,39 @@ export const UnitWilayahHousingPage: React.FC<{
           return;
         }
 
-        seen.add(key);
+            seen.add(key);
 
-        const record: UnitRecord = {
-          id: buildUid(`UNIT-${code}`),
-          kode_wilayah: code,
-          tipe_rumah: houseType,
-          nomor_rumah: number,
-          kategori_mess: 'Mess Staff / Couple',
-          jumlah_kamar: 0,
-          jumlah_km: 0,
-          kapasitas: 0,
-          jarak_pabrik: '',
-          status_unit: 'Kosong',
-          qr_id: `QR-${code}-${houseType}-${number}`,
-          catatan: clean(get('Keterangan')),
-          is_trial: false,
-          trial_batch_id: '',
-        };
+            const jumlahKamar = parseOptionalCount(
+              get('Jumlah Kamar', 'Kamar')
+            );
+
+            const jumlahKamarMandi = parseOptionalCount(
+              get('Jumlah Kamar Mandi', 'Kamar Mandi', 'Jumlah KM')
+            );
+
+            if (jumlahKamar === null || jumlahKamarMandi === null) {
+              errors.push(
+                `Baris ${index + 2}: Jumlah Kamar dan Jumlah Kamar Mandi harus berupa bilangan bulat nol atau lebih.`
+              );
+              return;
+            }
+
+            const record: UnitRecord = {
+              id: buildUid(`UNIT-${code}`),
+              kode_wilayah: code,
+              tipe_rumah: houseType,
+              nomor_rumah: number,
+              kategori_mess: 'Mess Staff / Couple',
+              jumlah_kamar: jumlahKamar,
+              jumlah_km: jumlahKamarMandi,
+              kapasitas: 0,
+              jarak_pabrik: '',
+              status_unit: 'Kosong',
+              qr_id: `QR-${code}-${houseType}-${number}`,
+              catatan: clean(get('Keterangan')),
+              is_trial: false,
+              trial_batch_id: '',
+            };
 
         prepared.push({
           collection: 'units',
@@ -1908,17 +1857,17 @@ export const UnitWilayahHousingPage: React.FC<{
           return;
         }
 
-        const baik = n(get('Baik'));
-        const ringan = n(get('Rusak Ringan'));
-        const sedang = n(get('Rusak Sedang'));
         const berat = n(get('Rusak Berat'));
+        const ringan = n(get('Rusak Ringan'));
+        const baik = n(get('Baik'));
 
         if (
-          baik + ringan + sedang + berat !==
-          master.jumlahByType[houseType]
+          ![berat, ringan, baik].every(Number.isSafeInteger) ||
+          berat + ringan + baik !==
+            master.jumlahByType[houseType]
         ) {
           errors.push(
-            `Baris ${index + 2}: jumlah kondisi ${component} harus sama dengan standar ${master.jumlahByType[houseType]}.`
+            `Baris ${index + 2}: jumlah Rusak Berat + Rusak Ringan + Baik untuk ${component} harus sama dengan standar ${master.jumlahByType[houseType]}. Gunakan template kelayakan terbaru.`
           );
           return;
         }
@@ -1938,10 +1887,10 @@ export const UnitWilayahHousingPage: React.FC<{
           komponen: master.komponen,
           jumlah: master.jumlahByType[houseType],
           satuan: master.satuan,
-          baik,
-          rusak_ringan: ringan,
-          rusak_sedang: sedang,
           rusak_berat: berat,
+          rusak_sedang: 0,
+          rusak_ringan: ringan,
+          baik,
           keterangan: clean(get('Keterangan')),
           tanggal_cek: new Date().toISOString().slice(0, 10),
           is_trial: false,
@@ -1952,7 +1901,7 @@ export const UnitWilayahHousingPage: React.FC<{
           collection: 'kelayakanItems',
           record,
           label: `Kelayakan ${number} · ${component}`,
-          detail: `Baik ${baik}, RR ${ringan}, RS ${sedang}, RB ${berat}`
+          detail: `RB ${berat}, RR ${ringan}, Baik ${baik}`
         });
       }
 
@@ -2107,72 +2056,43 @@ export const UnitWilayahHousingPage: React.FC<{
     totalInvWeight
   );
 
-  const kelWeightsForUnit = selectedUnit
-    ? db.kelayakanWeights.filter(
-        (w) => w.tipe_rumah === selectedUnit.tipe_rumah
+  const requiredKelayakanComponents = kelayakanDisplayUnit
+    ? KELAYAKAN_COMPONENTS.filter(
+        (component) =>
+          component.jumlahByType[kelayakanDisplayUnit.tipe_rumah] > 0
       )
     : [];
 
-  const totalKelWeight = kelWeightsForUnit.reduce(
-    (sum, w) => sum + n(w.bobot),
-    0
-  );
+  const kelSummary = summarizeKelayakanUnit(kelayakanForUnit);
 
-  const kelScore = (() => {
-    if (!selectedUnit || !kelWeightsForUnit.length) {
-      return null;
-    }
-
-    const requiredComponents = KELAYAKAN_COMPONENTS.filter(
-      (c) => c.jumlahByType[selectedUnit.tipe_rumah] > 0
-    );
-
-    const allWeightsConfigured = requiredComponents.every(
-      (c) =>
-        kelWeightsForUnit.some(
-          (w) =>
-            w.komponen.toLowerCase() === c.komponen.toLowerCase() &&
-            n(w.bobot) > 0
-        )
-    );
-
-    if (
-      !allWeightsConfigured ||
-      Math.abs(totalKelWeight - 100) > 0.01
-    ) {
-      return null;
-    }
-
-    let score = 0;
-
-    for (const weight of kelWeightsForUnit) {
+  const completedKelayakanComponents =
+    requiredKelayakanComponents.filter((component) => {
       const item = kelayakanForUnit.find(
-        (k) =>
-          k.komponen.toLowerCase() === weight.komponen.toLowerCase()
+        (row) =>
+          row.komponen.toLowerCase() ===
+          component.komponen.toLowerCase()
       );
 
-      if (
-        !item ||
-        item.jumlah <= 0 ||
-        !validateKelayakanRow(item).isValid
-      ) {
-        return null;
-      }
+      return Boolean(
+        item && validateKelayakanRow(item).isValid
+      );
+    });
 
-      const value =
-        (
-          item.baik * n(weight.skor_baik) +
-          item.rusak_ringan * n(weight.skor_rusak_ringan) +
-          (item.rusak_sedang || 0) * n(weight.skor_rusak_sedang) +
-          item.rusak_berat * n(weight.skor_rusak_berat)
-        ) / item.jumlah;
+  const missingKelayakanComponents =
+    requiredKelayakanComponents.filter((component) =>
+      !kelayakanForUnit.some(
+        (row) =>
+          row.komponen.toLowerCase() ===
+          component.komponen.toLowerCase()
+      )
+    );
 
-      score += (n(weight.bobot) / 100) * value;
-    }
-
-    return Math.min(100, score);
-  })();
-
+  const kelayakanComplete =
+    requiredKelayakanComponents.length > 0 &&
+    completedKelayakanComponents.length ===
+      requiredKelayakanComponents.length &&
+    kelayakanForUnit.length ===
+      requiredKelayakanComponents.length;
 
   // ============================================================
   // TOOLBAR IMPORT / EXPORT OPERASIONAL
@@ -2586,8 +2506,8 @@ export const UnitWilayahHousingPage: React.FC<{
                             setTemplateForm({
                               spesifikasi: t.spesifikasi,
                               masa_pakai: t.masa_pakai,
-                              qty_standar: t.qty_standar,
-                              bobot: t.bobot,
+                              qty_standar: String(t.qty_standar ?? 0),
+                              bobot: String(t.bobot ?? 0),
                               status_wajib: t.status_wajib
                             });
                           }}
@@ -2926,7 +2846,10 @@ export const UnitWilayahHousingPage: React.FC<{
                       {extra}
                     </div>
 
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-medium text-slate-500">
+                        Status hunian:
+                      </span>
                       <StatusBadge
                         variant={
                           u.status_unit === 'Terisi'
@@ -3246,230 +3169,238 @@ export const UnitWilayahHousingPage: React.FC<{
 
       {/* ====================================================== */}
       {/* DETAIL KELAYAKAN UNIT */}
+      {/* Rekap dan rincian hanya tampil setelah kartu unit dipilih. */}
       {/* ====================================================== */}
 
-      {selectedUnit &&
-        inventorySection === 'units' &&
-        module === 'kelayakan' && (
-          <div className="flex flex-col gap-4">
+      {selectedUnit && inventorySection === 'units' && module === 'kelayakan' && (
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Rekap Kondisi Rumah
+            </h3>
+            <p className="text-xs text-slate-500">
+              {kelayakanDisplayUnit
+                ? `${kelayakanDisplayUnit.kode_wilayah} · ${kelayakanDisplayUnit.tipe_rumah} · ${kelayakanDisplayUnit.nomor_rumah}`
+                : moduleUnits.length > 1
+                  ? 'Pilih kartu nomor rumah untuk melihat rekapnya.'
+                  : 'Belum ada unit rumah yang dapat direkap.'}
+            </p>
+          </div>
 
-            <GlassCard className="!p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="rounded-xl bg-slate-100 px-3 py-2 text-xs dark:bg-slate-800">
+            Komponen diperiksa:
+            <strong className="ml-1">
+              {completedKelayakanComponents.length} / {requiredKelayakanComponents.length}
+            </strong>
+          </div>
+        </div>
 
-                <div>
-                  <div className="text-xs text-slate-500">
-                    Tingkat Kelayakan · {selectedUnit.kode_wilayah} / {selectedUnit.tipe_rumah} / {selectedUnit.nomor_rumah}
-                  </div>
-
-                  <div className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-white">
-                    {kelScore === null
-                      ? 'Bobot belum dikonfigurasi'
-                      : fmtPct(kelScore, 2)}
-                  </div>
-
-                  <p className="mt-1 text-[10px] text-slate-500">
-                    Nilai berbobot ditampilkan setelah Admin mengisi bobot serta skor tiap kondisi pada master kelayakan.
-                  </p>
+        {kelayakanComplete ? (
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-4">
+                <div className="text-xs font-semibold text-rose-600">
+                  Rusak Berat
                 </div>
-
-                {canEditOperational &&
-                  kelayakanForUnit.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={createKelayakanChecklist}
-                      className="btn-primary text-xs"
-                    >
-                      <Layers className="h-4 w-4" />
-                      Buat Checklist Kelayakan
-                    </button>
-                  )}
+                <div className="mt-2 text-2xl font-extrabold text-rose-600">
+                  {fmtPct(kelSummary.pctRb, 2)}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  {kelSummary.totalRb} unit kondisi
+                </div>
               </div>
 
+              <div className="rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4">
+                <div className="text-xs font-semibold text-amber-600">
+                  Rusak Ringan
+                </div>
+                <div className="mt-2 text-2xl font-extrabold text-amber-600">
+                  {fmtPct(kelSummary.pctRr, 2)}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  {kelSummary.totalRr} unit kondisi
+                </div>
+              </div>
 
-              {canSeeTemplates && (
-                <div className="mt-3 rounded-xl bg-slate-100/70 p-3 dark:bg-slate-800/60">
+              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-4">
+                <div className="text-xs font-semibold text-emerald-600">
+                  Baik
+                </div>
+                <div className="mt-2 text-2xl font-extrabold text-emerald-600">
+                  {fmtPct(kelSummary.pctBaik, 2)}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  {kelSummary.totalBaik} unit kondisi
+                </div>
+              </div>
+            </div>
 
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-bold">
-                      Master Bobot Kelayakan · Tipe {selectedUnit.tipe_rumah}
-                    </div>
+            <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+              <div className="flex justify-between text-xs font-semibold">
+                <span>Distribusi kondisi rumah</span>
+                <span>{kelSummary.totalJumlah} total item</span>
+              </div>
 
-                    {isAdmin && (
-                      <StatusBadge variant="emerald">
-                        Admin · Kelola
-                      </StatusBadge>
-                    )}
+              <div className="flex h-4 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                <div
+                  className="h-full bg-rose-500"
+                  style={{ width: `${kelSummary.pctRb}%` }}
+                  title="Rusak Berat"
+                />
+                <div
+                  className="h-full bg-amber-500"
+                  style={{ width: `${kelSummary.pctRr}%` }}
+                  title="Rusak Ringan"
+                />
+                <div
+                  className="h-full bg-emerald-500"
+                  style={{ width: `${kelSummary.pctBaik}%` }}
+                  title="Baik"
+                />
+              </div>
 
-                    {!isAdmin && (
-                      <StatusBadge variant="sky">
-                        HROPS · Baca saja
-                      </StatusBadge>
-                    )}
-                  </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
+                <span>● Rusak Berat</span>
+                <span>● Rusak Ringan</span>
+                <span>● Baik</span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+            <div className="font-bold text-sm text-amber-700 dark:text-amber-300">
+              Rekap persentase belum tersedia
+            </div>
 
-                  <div className="mb-2 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500">
-                      Total bobot terisi
+            <p className="mt-1 text-xs text-amber-700 dark:text-amber-200">
+              Lengkapi seluruh komponen dan pastikan jumlah Rusak Berat,
+              Rusak Ringan, serta Baik sesuai standar setiap komponen.
+              Persentase baru dihitung setelah seluruh data valid.
+            </p>
+
+            {missingKelayakanComponents.length > 0 && (
+              <div className="mt-3">
+                <div className="mb-1 text-xs font-bold text-amber-800 dark:text-amber-200">
+                  Komponen belum lengkap:
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {missingKelayakanComponents.map((component) => (
+                    <span
+                      key={component.komponen}
+                      className="rounded-lg bg-amber-500/10 px-2 py-1 text-[10px] text-amber-800 dark:text-amber-200"
+                    >
+                      {component.komponen}
                     </span>
-
-                    <b
-                      className={
-                        Math.abs(totalKelWeight - 100) <= 0.01
-                          ? 'text-emerald-600'
-                          : 'text-amber-600'
-                      }
-                    >
-                      {totalKelWeight.toFixed(2)}% / 100%
-                    </b>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {KELAYAKAN_COMPONENTS
-                      .filter(
-                        (c) =>
-                          c.jumlahByType[selectedUnit.tipe_rumah] > 0
-                      )
-                      .map((c) => {
-                        const w = kelWeightsForUnit.find(
-                          (x) =>
-                            x.komponen.toLowerCase() === c.komponen.toLowerCase()
-                        );
-
-                        return (
-                          <div
-                            key={c.komponen}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-white/70 px-2.5 py-2 text-[10px] dark:bg-slate-900/50"
-                          >
-                            <span className="min-w-0 truncate">
-                              {c.komponen}
-                            </span>
-
-                            <span className="shrink-0 font-bold">
-                              {w ? `${w.bobot}%` : 'Belum diatur'}
-                            </span>
-
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => openKelWeight(c.komponen)}
-                                className="shrink-0 font-bold text-emerald-600"
-                              >
-                                Atur
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-
-                  <p className="mt-2 text-[10px] text-slate-500">
-                    Persentase kelayakan baru muncul setelah seluruh komponen tipe ini memiliki bobot dan total bobot tepat 100%.
-                  </p>
+                  ))}
                 </div>
-              )}
-            </GlassCard>
-
-
-            {kelayakanForUnit.length > 0 ? (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {kelayakanForUnit.map((item) => {
-                  const valid = validateKelayakanRow(item).isValid;
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="rounded-2xl border border-slate-200 bg-white/80 p-4 dark:border-slate-800 dark:bg-slate-900/70"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-
-                        <div className="text-sm font-bold">
-                          {item.komponen}
-                        </div>
-
-                        <StatusBadge
-                          variant={
-                            !valid
-                              ? 'rose'
-                              : item.rusak_berat > 0
-                                ? 'rose'
-                                : item.rusak_sedang > 0
-                                  ? 'amber'
-                                  : item.rusak_ringan > 0
-                                    ? 'amber'
-                                    : 'emerald'
-                          }
-                        >
-                          {!valid
-                            ? 'Belum lengkap'
-                            : item.rusak_berat > 0
-                              ? 'Rusak Berat'
-                              : item.rusak_sedang > 0
-                                ? 'Rusak Sedang'
-                                : item.rusak_ringan > 0
-                                  ? 'Rusak Ringan'
-                                  : 'Baik'}
-                        </StatusBadge>
-                      </div>
-
-                      <div className="mt-1 text-[10px] text-slate-500">
-                        Standar {item.jumlah} {item.satuan}
-                      </div>
-
-                      <div className="mt-3 grid grid-cols-2 gap-1 text-center text-xs sm:grid-cols-4">
-
-                        <div className="rounded-lg bg-emerald-500/10 p-2">
-                          <b className="text-emerald-600">
-                            {item.baik}
-                          </b>
-                          <div className="text-[10px]">Baik</div>
-                        </div>
-
-                        <div className="rounded-lg bg-amber-500/10 p-2">
-                          <b className="text-amber-600">
-                            {item.rusak_ringan}
-                          </b>
-                          <div className="text-[10px]">Rusak Ringan</div>
-                        </div>
-
-                        <div className="rounded-lg bg-orange-500/10 p-2">
-                          <b className="text-orange-600">
-                            {item.rusak_sedang || 0}
-                          </b>
-                          <div className="text-[10px]">Rusak Sedang</div>
-                        </div>
-
-                        <div className="rounded-lg bg-rose-500/10 p-2">
-                          <b className="text-rose-600">
-                            {item.rusak_berat}
-                          </b>
-                          <div className="text-[10px]">Rusak Berat</div>
-                        </div>
-                      </div>
-
-                      {canEditOperational && (
-                        <button
-                          type="button"
-                          onClick={() => openKelayakanEdit(item)}
-                          className="btn-ghost mt-3 w-full text-xs"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          Update Kondisi
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
               </div>
-            ) : (
-              <EmptyState
-                icon={<ShieldCheck />}
-                title="Belum ada penilaian kelayakan"
-                description="Buat checklist komponen bangunan dari master untuk mulai melakukan pemeriksaan."
-              />
+            )}
+
+            {kelSummary.invalidRows > 0 && (
+              <p className="mt-2 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                Ada {kelSummary.invalidRows} komponen yang jumlah kondisinya
+                belum valid atau membutuhkan penyesuaian data lama.
+              </p>
             )}
           </div>
         )}
 
+        {kelayakanForUnit.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {kelayakanForUnit.map((item) => {
+              const hasLegacyData =
+                Number(item.rusak_sedang || 0) > 0;
+
+              const rowValid =
+                validateKelayakanRow(item).isValid &&
+                !hasLegacyData;
+
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-white/60 p-4 dark:border-slate-800 dark:bg-slate-900/40"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-slate-900 dark:text-white">
+                        {item.komponen}
+                      </div>
+                      <div className="mt-1 text-[10px] text-slate-500">
+                        Standar: {item.jumlah} {item.satuan}
+                      </div>
+                    </div>
+
+                    <span
+                      className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${
+                        rowValid
+                          ? 'bg-emerald-500/10 text-emerald-600'
+                          : 'bg-amber-500/10 text-amber-600'
+                      }`}
+                    >
+                      {rowValid ? 'Lengkap' : 'Perlu diperiksa'}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    <div className="rounded-lg bg-rose-500/10 p-2">
+                      <div className="text-[10px] text-rose-600">
+                        Rusak Berat
+                      </div>
+                      <div className="mt-1 font-bold text-rose-600">
+                        {item.rusak_berat}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-amber-500/10 p-2">
+                      <div className="text-[10px] text-amber-600">
+                        Rusak Ringan
+                      </div>
+                      <div className="mt-1 font-bold text-amber-600">
+                        {item.rusak_ringan}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-emerald-500/10 p-2">
+                      <div className="text-[10px] text-emerald-600">
+                        Baik
+                      </div>
+                      <div className="mt-1 font-bold text-emerald-600">
+                        {item.baik}
+                      </div>
+                    </div>
+                  </div>
+
+                  {hasLegacyData && (
+                    <div className="mt-2 rounded-lg bg-amber-500/10 p-2 text-[10px] text-amber-700 dark:text-amber-200">
+                      Data lama perlu diperiksa dan diklasifikasikan
+                      ulang berdasarkan kondisi fisik sebenarnya.
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => openKelayakanEdit(item)}
+                    className="btn-ghost mt-3 w-full text-xs"
+                  >
+                    Periksa / Ubah Kondisi
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
+            <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+              Belum ada data kelayakan
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Buat checklist komponen untuk mulai mencatat kondisi rumah.
+            </p>
+          </div>
+        )}
+      </section>
+      )}
 
       {/* ====================================================== */}
       {/* DETAIL PENGHUNI UNIT */}
@@ -3699,7 +3630,7 @@ export const UnitWilayahHousingPage: React.FC<{
                     onChange={(e) =>
                       setUnitForm({
                         ...unitForm,
-                        [field]: n(e.target.value)
+                        [field]: e.target.value
                       })
                     }
                   />
@@ -3797,7 +3728,7 @@ export const UnitWilayahHousingPage: React.FC<{
                   onChange={(e) =>
                     setInvForm({
                       ...invForm,
-                      [field]: n(e.target.value)
+                      [field]: e.target.value
                     })
                   }
                 />
@@ -3864,22 +3795,36 @@ export const UnitWilayahHousingPage: React.FC<{
         {kelayakanModal && (
           <form
             onSubmit={saveKelayakan}
-            className="grid grid-cols-2 gap-3"
+            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
           >
+            {Number(kelayakanModal.rusak_sedang || 0) > 0 && (
+              <div className="col-span-full rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+                <div className="mb-1 font-bold">
+                  Perlu penyesuaian data lama
+                </div>
+                Data sebelumnya memiliki jumlah kondisi yang belum
+                masuk ke klasifikasi baru sebanyak{' '}
+                <strong>{kelayakanModal.rusak_sedang}</strong>.
+                Periksa kondisi fisik komponen dan distribusikan
+                jumlah tersebut secara manual ke tiga kategori
+                di bawah. Data tidak akan dipindahkan otomatis.
+              </div>
+            )}
+
             <div>
               <label className="mb-1 block text-xs font-semibold">
-                Baik
+                Rusak Berat
               </label>
-
               <input
                 type="number"
                 min="0"
+                step="1"
                 className="input-glass"
-                value={kelForm.baik}
+                value={kelForm.rusak_berat}
                 onChange={(e) =>
                   setKelForm({
                     ...kelForm,
-                    baik: n(e.target.value)
+                    rusak_berat: e.target.value
                   })
                 }
               />
@@ -3889,16 +3834,16 @@ export const UnitWilayahHousingPage: React.FC<{
               <label className="mb-1 block text-xs font-semibold">
                 Rusak Ringan
               </label>
-
               <input
                 type="number"
                 min="0"
+                step="1"
                 className="input-glass"
                 value={kelForm.rusak_ringan}
                 onChange={(e) =>
                   setKelForm({
                     ...kelForm,
-                    rusak_ringan: n(e.target.value)
+                    rusak_ringan: e.target.value
                   })
                 }
               />
@@ -3906,66 +3851,44 @@ export const UnitWilayahHousingPage: React.FC<{
 
             <div>
               <label className="mb-1 block text-xs font-semibold">
-                Rusak Sedang
+                Baik
               </label>
-
               <input
                 type="number"
                 min="0"
+                step="1"
                 className="input-glass"
-                value={kelForm.rusak_sedang}
+                value={kelForm.baik}
                 onChange={(e) =>
                   setKelForm({
                     ...kelForm,
-                    rusak_sedang: n(e.target.value)
+                    baik: e.target.value
                   })
                 }
               />
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Rusak Berat
-              </label>
-
-              <input
-                type="number"
-                min="0"
-                className="input-glass"
-                value={kelForm.rusak_berat}
-                onChange={(e) =>
-                  setKelForm({
-                    ...kelForm,
-                    rusak_berat: n(e.target.value)
-                  })
-                }
-              />
-            </div>
-
-            <div className="col-span-2">
+            <div className="col-span-full">
               <div
-                className={`text-xs ${
-                  kelForm.baik +
-                  kelForm.rusak_ringan +
-                  kelForm.rusak_sedang +
-                  kelForm.rusak_berat ===
-                  kelayakanModal.jumlah
+                className={`text-xs font-semibold ${
+                  n(kelForm.rusak_berat) +
+                  n(kelForm.rusak_ringan) +
+                  n(kelForm.baik) === kelayakanModal.jumlah
                     ? 'text-emerald-600'
                     : 'text-rose-500'
                 }`}
               >
                 Total kondisi:{' '}
-                {kelForm.baik +
-                  kelForm.rusak_ringan +
-                  kelForm.rusak_sedang +
-                  kelForm.rusak_berat}{' '}
-                / {kelayakanModal.jumlah}
+                {n(kelForm.rusak_berat) +
+                  n(kelForm.rusak_ringan) +
+                  n(kelForm.baik)}
+                {' / '}
+                {kelayakanModal.jumlah}
               </div>
 
-              <label className="mb-1 mt-2 block text-xs font-semibold">
+              <label className="mb-1 mt-3 block text-xs font-semibold">
                 Keterangan
               </label>
-
               <textarea
                 rows={2}
                 className="input-glass"
@@ -3979,7 +3902,7 @@ export const UnitWilayahHousingPage: React.FC<{
               />
             </div>
 
-            <div className="col-span-2 flex justify-end gap-2">
+            <div className="col-span-full flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setKelayakanModal(null)}
@@ -3998,161 +3921,6 @@ export const UnitWilayahHousingPage: React.FC<{
           </form>
         )}
       </Modal>
-
-
-      {/* ====================================================== */}
-      {/* MODAL MASTER BOBOT KELAYAKAN */}
-      {/* ====================================================== */}
-
-      <Modal
-        open={Boolean(kelWeightModal)}
-        onClose={() => setKelWeightModal(null)}
-        title={
-          kelWeightModal
-            ? `Atur Bobot: ${kelWeightModal}`
-            : ''
-        }
-        subtitle={
-          selectedUnit
-            ? `Master kelayakan tipe ${selectedUnit.tipe_rumah}. Total bobot seluruh komponen harus 100%.`
-            : ''
-        }
-      >
-        {kelWeightModal && (
-          <form
-            onSubmit={saveKelWeight}
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-          >
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Bobot Komponen (%)
-              </label>
-
-              <input
-                type="number"
-                min="0.01"
-                max="100"
-                step="0.01"
-                className="input-glass"
-                value={kelWeightForm.bobot}
-                onChange={(e) =>
-                  setKelWeightForm({
-                    ...kelWeightForm,
-                    bobot: n(e.target.value)
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Skor Kondisi Baik (0–100)
-              </label>
-
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                className="input-glass"
-                value={kelWeightForm.skor_baik}
-                onChange={(e) =>
-                  setKelWeightForm({
-                    ...kelWeightForm,
-                    skor_baik: n(e.target.value)
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Skor Rusak Ringan (0–100)
-              </label>
-
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                className="input-glass"
-                value={kelWeightForm.skor_rusak_ringan}
-                onChange={(e) =>
-                  setKelWeightForm({
-                    ...kelWeightForm,
-                    skor_rusak_ringan: n(e.target.value)
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Skor Rusak Sedang (0–100)
-              </label>
-
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                className="input-glass"
-                value={kelWeightForm.skor_rusak_sedang}
-                onChange={(e) =>
-                  setKelWeightForm({
-                    ...kelWeightForm,
-                    skor_rusak_sedang: n(e.target.value)
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                Skor Rusak Berat (0–100)
-              </label>
-
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                className="input-glass"
-                value={kelWeightForm.skor_rusak_berat}
-                onChange={(e) =>
-                  setKelWeightForm({
-                    ...kelWeightForm,
-                    skor_rusak_berat: n(e.target.value)
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div className="col-span-full flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setKelWeightModal(null)}
-                className="btn-ghost text-xs"
-              >
-                Batal
-              </button>
-
-              <button
-                type="submit"
-                className="btn-primary text-xs"
-              >
-                Simpan Bobot
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
 
       {/* ====================================================== */}
       {/* MODAL TAMBAH PENGHUNI */}
@@ -4398,7 +4166,7 @@ export const UnitWilayahHousingPage: React.FC<{
                 onChange={(e) =>
                   setTemplateForm({
                     ...templateForm,
-                    qty_standar: n(e.target.value)
+                    qty_standar: e.target.value
                   })
                 }
               />
@@ -4419,7 +4187,7 @@ export const UnitWilayahHousingPage: React.FC<{
                 onChange={(e) =>
                   setTemplateForm({
                     ...templateForm,
-                    bobot: n(e.target.value)
+                    bobot: e.target.value
                   })
                 }
               />

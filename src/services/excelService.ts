@@ -63,8 +63,8 @@ export function exportDatabaseToExcel(db: AppDatabase, includeTrial: boolean) {
     Nomor_Rumah: u.nomor_rumah,
     Tipe_Rumah: u.tipe_rumah,
     Kategori_Mess: u.kategori_mess,
-    Kamar: u.jumlah_kamar,
-    Kamar_Mandi: u.jumlah_km,
+    Jumlah_Kamar: u.jumlah_kamar,
+    Jumlah_Kamar_Mandi: u.jumlah_km,
     Kapasitas: u.kapasitas,
     Jarak_Pabrik: u.jarak_pabrik,
     Status_Unit: u.status_unit,
@@ -109,7 +109,6 @@ export function exportDatabaseToExcel(db: AppDatabase, includeTrial: boolean) {
       Jumlah: k.jumlah,
       Satuan: k.satuan,
       Rusak_Berat: k.rusak_berat,
-      Rusak_Sedang: k.rusak_sedang || 0,
       Rusak_Ringan: k.rusak_ringan,
       Baik: k.baik,
       Cek_Validasi: v.isValid ? 'VALID' : 'CEK ULANG',
@@ -162,17 +161,24 @@ export function downloadTemplateExcel() {
     ws['!cols'] = headers.map((h) => ({ wch: Math.min(30, Math.max(16, h.length + 3)) }));
     XLSX.utils.book_append_sheet(wb, ws, name);
   };
-  addTemplate('Unit_Rumah', ['Wilayah', 'Tipe Rumah', 'Nomor Rumah', 'Keterangan']);
+  addTemplate('Unit_Rumah', [
+  'Wilayah',
+  'Tipe Rumah',
+  'Nomor Rumah',
+  'Jumlah Kamar',
+  'Jumlah Kamar Mandi',
+  'Keterangan'
+  ]);
   addTemplate('Inventaris', ['Wilayah', 'Tipe Rumah', 'Nomor Rumah', 'Nama Inventaris', 'Spesifikasi', 'Qty Baik', 'Qty Service', 'Qty Rusak', 'Qty Hilang', 'Keterangan']);
   addTemplate('Penghuni', ['Wilayah', 'Tipe Rumah', 'Nomor Rumah', 'NIK / ID Karyawan', 'Nama Penghuni', 'Jabatan', 'Golongan', 'Status Nikah', 'Jenis Karyawan']);
-  addTemplate('Kelayakan', ['Wilayah', 'Tipe Rumah', 'Nomor Rumah', 'Komponen', 'Baik', 'Rusak Ringan', 'Rusak Sedang', 'Rusak Berat', 'Keterangan']);
+  addTemplate('Kelayakan', ['Wilayah', 'Tipe Rumah', 'Nomor Rumah', 'Komponen', 'Rusak Berat', 'Rusak Ringan', 'Baik', 'Keterangan']);
   const notes = [
     ['PETUNJUK TEMPLATE HR · MANAGEMENT HOUSING ANALYTIC'],
     ['1. File referensi ini memuat header sederhana untuk Unit Rumah, Inventaris, Penghuni, dan Kelayakan.'],
     ['2. Untuk import operasional, unduh template langsung dari modul terkait di menu Unit Wilayah Housing.'],
     ['3. Satu file per modul dapat diisi untuk satu wilayah atau beberapa wilayah yang dapat diakses akun.'],
     ['4. Inventaris, Kelayakan, dan Penghuni hanya dapat diimpor untuk unit yang sudah terdaftar.'],
-    ['5. Nama inventaris dan komponen harus cocok dengan master aplikasi. Spesifikasi membantu membedakan nama barang yang sama; Qty standar, prioritas, dan bobot berasal dari master.'],
+    ['5. Nama inventaris dan komponen harus cocok dengan master aplikasi. Qty dan bobot tetap mengikuti master Inventaris; kondisi Kelayakan dihitung dari jumlah tiga kondisi fisik.'],
     ['6. Jangan mengubah header pada baris pertama. NIK / ID Karyawan sebaiknya diformat sebagai teks.'],
     ['7. Import modul menampilkan pratinjau serta daftar kesalahan sebelum data dimasukkan ke antrean draf.'],
     ['8. Template referensi ini tidak menghapus atau mengubah data Google Sheets.'],

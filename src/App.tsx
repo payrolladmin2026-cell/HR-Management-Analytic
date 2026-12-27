@@ -3,6 +3,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataDraftProvider } from './context/DataDraftContext';
+import { getUserStorageScope } from './services/storage';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
 import { PublicQrReportPage } from './pages/PublicQrReportPage';
@@ -45,26 +46,38 @@ const MainShell: React.FC = () => {
   }
 
   if (!user) return <LoginPage />;
+  const safePage: PageKey = page === 'excel' && user.role !== 'Admin' ? 'dashboard' : page;
 
   return (
-    <Layout activePage={page} onNavigate={(p) => setPage(p)}>
-      {page === 'dashboard' && (
+    <Layout activePage={safePage} onNavigate={(p) => setPage(p === 'excel' && user.role !== 'Admin' ? 'dashboard' : p)}>
+      {safePage === 'dashboard' && (
         <DashboardPage
-          onNavigate={setPage}
+          onNavigate={(p) => setPage(p === 'excel' && user.role !== 'Admin' ? 'dashboard' : p)}
           onSelectWilayah={(kode) => setFocusedWilayah(kode)}
         />
       )}
-      {['perumahan', 'inventaris', 'kelayakan', 'penghuni'].includes(page) && (
+      {['perumahan', 'inventaris', 'kelayakan', 'penghuni'].includes(safePage) && (
         <UnitWilayahHousingPage
           initialWilayah={focusedWilayah}
           onOpenQrPublic={(qrId) => setPublicQr(qrId)}
         />
       )}
-      {page === 'monitoring' && <MonitoringPage />}
-      {page === 'peta' && <BuilderMapPage />}
-      {page === 'excel' && <ImportExportPage />}
-      {page === 'pengaturan' && <PengaturanPage />}
+      {safePage === 'monitoring' && <MonitoringPage />}
+      {safePage === 'peta' && <BuilderMapPage />}
+      {safePage === 'excel' && <ImportExportPage />}
+      {safePage === 'pengaturan' && <PengaturanPage />}
     </Layout>
+  );
+};
+
+const UserScopedDataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const storageScope = getUserStorageScope(user);
+
+  return (
+    <DataDraftProvider key={storageScope}>
+      {children}
+    </DataDraftProvider>
   );
 };
 
@@ -73,9 +86,9 @@ export function App() {
     <ThemeProvider>
       <ToastProvider>
         <AuthProvider>
-          <DataDraftProvider>
+          <UserScopedDataDraftProvider>
             <MainShell />
-          </DataDraftProvider>
+          </UserScopedDataDraftProvider>
         </AuthProvider>
       </ToastProvider>
     </ThemeProvider>

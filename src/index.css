@@ -40,6 +40,7 @@
     background-color: var(--bg-base);
     color: var(--text-primary);
     -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
 
   body {
@@ -80,11 +81,6 @@
     @apply transition-all duration-200;
   }
 
-  .glass-card-hover:hover {
-    border-color: rgba(16, 185, 129, 0.42);
-    transform: translateY(-2px);
-  }
-
   .input-glass {
     @apply w-full rounded-xl px-3.5 py-2.5 text-sm outline-none transition-all duration-150
       bg-white/80 dark:bg-slate-900/70
@@ -123,6 +119,10 @@
 
   .safe-bottom {
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .interactive-focus {
+    @apply outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950;
   }
 }
 
@@ -169,10 +169,61 @@
   animation: sheetSlideUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Keep controls comfortable on touch devices and avoid iOS input zoom. */
+@media (max-width: 767px) {
+  body {
+    background-attachment: scroll;
+  }
+
+  .glass-panel,
+  .glass-panel-strong {
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  .input-glass,
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .btn-primary,
+  .btn-orange,
+  .btn-danger,
+  .btn-ghost {
+    min-height: 42px;
+  }
+}
+
+@media (min-width: 768px) {
+  .input-glass {
+    font-size: 0.875rem;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .glass-card-hover:hover {
+    border-color: rgba(16, 185, 129, 0.42);
+    transform: translateY(-2px);
+  }
+
+  button:not(:disabled),
+  a {
+    transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+    transition-duration: 160ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-up,
-  .animate-sheet-up {
+  .animate-sheet-up,
+  .glass-card-hover,
+  button,
+  a {
     animation: none;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

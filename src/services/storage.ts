@@ -65,57 +65,112 @@ export function saveSession(session: StoredSession | null) {
   } catch { /* ignore */ }
 }
 
-export function loadCachedDb(): AppDatabase | null {
+function scopedStorageKey(baseKey: string, scope: string): string {
+  const normalizedScope = String(scope || 'anonymous').trim() || 'anonymous';
+  return `${baseKey}::${encodeURIComponent(normalizedScope)}`;
+}
+
+export function getUserStorageScope(user: AuthUser | null | undefined): string {
+  if (!user) return 'anonymous';
+
+  const identity = String(user.user_id || user.username || 'unknown')
+    .trim()
+    .toLowerCase();
+
+  const role = String(user.role || 'unknown')
+    .trim()
+    .toUpperCase();
+
+  const wilayah = String(user.wilayah_akses || '')
+    .split(',')
+    .map((value) => value.trim().toUpperCase())
+    .filter(Boolean)
+    .sort()
+    .join(',') || 'NONE';
+
+  return JSON.stringify([identity, role, wilayah]);
+}
+
+export function loadCachedDb(scope: string): AppDatabase | null {
   try {
-    const raw = localStorage.getItem(APP_CONFIG.STORAGE_KEYS.CACHE_DB);
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.CACHE_DB, scope);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as AppDatabase) : null;
   } catch {
     return null;
   }
 }
 
-export function saveCachedDb(db: AppDatabase) {
+export function saveCachedDb(db: AppDatabase, scope: string) {
   try {
-    localStorage.setItem(APP_CONFIG.STORAGE_KEYS.CACHE_DB, JSON.stringify(db));
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.CACHE_DB, scope);
+    localStorage.setItem(key, JSON.stringify(db));
   } catch { /* ignore quota */ }
 }
 
-export function loadDraftQueue(): DraftChange[] {
+export function loadDraftQueue(scope: string): DraftChange[] {
   try {
-    const raw = localStorage.getItem(APP_CONFIG.STORAGE_KEYS.DRAFT_QUEUE);
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.DRAFT_QUEUE, scope);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as DraftChange[]) : [];
   } catch {
     return [];
   }
 }
 
-export function saveDraftQueue(queue: DraftChange[]) {
+export function saveDraftQueue(queue: DraftChange[], scope: string) {
   try {
-    localStorage.setItem(APP_CONFIG.STORAGE_KEYS.DRAFT_QUEUE, JSON.stringify(queue));
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.DRAFT_QUEUE, scope);
+    localStorage.setItem(key, JSON.stringify(queue));
   } catch { /* ignore */ }
 }
 
-export function loadShowTrial(): boolean {
+export function loadShowTrial(scope: string): boolean {
   try {
-    const v = localStorage.getItem(APP_CONFIG.STORAGE_KEYS.SHOW_TRIAL);
-    return v === null ? true : v === 'true';
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.SHOW_TRIAL, scope);
+    const value = localStorage.getItem(key);
+    return value === null ? true : value === 'true';
   } catch {
     return true;
   }
 }
 
-export function saveShowTrial(val: boolean) {
+export function saveShowTrial(val: boolean, scope: string) {
   try {
-    localStorage.setItem(APP_CONFIG.STORAGE_KEYS.SHOW_TRIAL, String(val));
+    const key = scopedStorageKey(APP_CONFIG.STORAGE_KEYS.SHOW_TRIAL, scope);
+    localStorage.setItem(key, String(val));
   } catch { /* ignore */ }
 }
 
 export function clearAllLocalCache() {
   try {
-    Object.values(APP_CONFIG.STORAGE_KEYS).forEach((k) => {
-      if (k !== APP_CONFIG.STORAGE_KEYS.THEME && k !== APP_CONFIG.STORAGE_KEYS.GAS_URL) {
-        localStorage.removeItem(k);
+    const preservedKeys = [
+      APP_CONFIG.STORAGE_KEYS.THEME,
+      APP_CONFIG.STORAGE_KEYS.GAS_URL,
+      APP_CONFIG.STORAGE_KEYS.DRAFT_QUEUE,
+    ];
+
+    const knownKeys = Object.values(APP_CONFIG.STORAGE_KEYS).map(String);
+
+    const scopedPrefixes = [
+      `${APP_CONFIG.STORAGE_KEYS.CACHE_DB}::`,
+      `${APP_CONFIG.STORAGE_KEYS.SHOW_TRIAL}::`,
+    ];
+
+    const keysToRemove: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || preservedKeys.includes(key)) continue;
+
+      if (
+        knownKeys.includes(key) ||
+        scopedPrefixes.some((prefix) => key.startsWith(prefix))
+      ) {
+        keysToRemove.push(key);
       }
-    });
+    }
+
+    keysToRemove.forEach((key) => localStorage.removeItem(key));
   } catch { /* ignore */ }
 }
