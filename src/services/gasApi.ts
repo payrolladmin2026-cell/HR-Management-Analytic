@@ -105,6 +105,21 @@ export async function batchSyncGas(token: string, changes: DraftChange[]) {
   }>;
 }
 
+export async function uploadPhotoGas(
+  token: string,
+  fileName: string,
+  mimeType: string,
+  base64: string
+): Promise<GasResponse & { id?: string; url?: string }> {
+  return postGas({
+    action: 'uploadPhoto',
+    token,
+    fileName,
+    mimeType,
+    base64,
+  }) as Promise<GasResponse & { id?: string; url?: string }>;
+}
+
 export async function deleteAllTrialGas(token: string, confirmText: string) {
   return postGas({ action: 'deleteAllTrial', token, confirmText }) as Promise<{
     ok: boolean;

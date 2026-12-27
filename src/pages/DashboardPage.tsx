@@ -20,7 +20,8 @@ import {
   CartesianGrid,
   PieChart,
   Pie,
-  Cell
+  Cell,
+  Legend
 } from 'recharts';
 
 import { useData } from '../context/DataDraftContext';
@@ -32,7 +33,11 @@ import {
 } from '../components/GlassCard';
 
 import { PageKey } from '../types/housing';
-import { summarizeInventoryUnit } from '../services/analytics';
+import {
+  summarizeInventoryUnit,
+  summarizeKelayakanUnit,
+  validateKelayakanRow,
+} from '../services/analytics';
 import { KELAYAKAN_COMPONENTS } from '../data/templates';
 
 const ALL_WILAYAH = 'ALL';
@@ -53,6 +58,31 @@ interface DashboardWilayahMetric {
   unit: number;
   totalUnits: number;
   inventory: number;
+}
+
+interface DashboardEligibilityMetric {
+  kode: string;
+  unit: number;
+  totalUnits: number;
+  eligibility: number | null;
+}
+
+interface DashboardOccupancyTypeMetric {
+  type: string;
+  unitCount: number;
+  kapasitas: number;
+  penghuni: number;
+  occupancyPct: number | null;
+  overCapacityUnits: number;
+}
+
+interface DashboardOccupancyUnitMetric {
+  key: string;
+  kodeWilayah: string;
+  type: string;
+  nomorRumah: string;
+  kapasitas: number;
+  penghuni: number;
 }
 
 export const DashboardPage: React.FC<{
@@ -305,118 +335,77 @@ export const DashboardPage: React.FC<{
 
 
   // ============================================================
-  // PERHITUNGAN KELAYAKAN
+  // PERHITUNGAN KELAYAKAN BERDASARKAN KONDISI FISIK RUMAH
+  // Menggunakan checklist komponen dan persentase Baik.
+  // Tidak lagi bergantung pada master bobot/penilaian lama.
   // ============================================================
 
-  const eligibilityScores = useMemo(() => {
-
-    return units.flatMap((unit) => {
-
-      const weights = db.kelayakanWeights.filter(
-        (w) => w.tipe_rumah === unit.tipe_rumah
-      );
-
-      const totalWeight = weights.reduce(
-        (sum, w) => sum + Number(w.bobot || 0),
-        0
-      );
-
+  const allEligibilityUnitScores = useMemo(() => {
+    return allUnits.flatMap((unit) => {
       const required = KELAYAKAN_COMPONENTS.filter(
-        (c) => c.jumlahByType[unit.tipe_rumah] > 0
+        (component) => Number(component.jumlahByType[unit.tipe_rumah] || 0) > 0
       );
 
-      if (
-        !weights.length ||
-        Math.abs(totalWeight - 100) > 0.01 ||
-        weights.length !== required.length
-      ) {
+      const values = allKelayakanItems.filter(
+        (item) => item.unit_id === unit.id
+      );
+
+      // Unit hanya masuk hitungan bila seluruh komponen standar terisi tepat satu kali.
+      if (!required.length || values.length !== required.length) {
         return [];
       }
 
-      const values = kelayakanItems.filter(
-        (k) => k.unit_id === unit.id
-      );
-
-      const allConfigured = required.every(
-        (component) =>
-          weights.some(
-            (w) =>
-              w.komponen.toLowerCase() ===
-              component.komponen.toLowerCase()
-          )
-      ) && weights.every((w) => {
-
-        const item = values.find(
-          (k) =>
-            k.komponen.toLowerCase() ===
-            w.komponen.toLowerCase()
+      const allComplete = required.every((component) => {
+        const matches = values.filter(
+          (item) =>
+            item.komponen.trim().toLowerCase() ===
+            component.komponen.trim().toLowerCase()
         );
 
-        return Boolean(
-          item &&
-          item.jumlah > 0 &&
-          item.baik +
-            item.rusak_ringan +
-            (item.rusak_sedang || 0) +
-            item.rusak_berat === item.jumlah
+        if (matches.length !== 1) return false;
+
+        const item = matches[0];
+        const expectedQty = Number(component.jumlahByType[unit.tipe_rumah]);
+
+        return (
+          Number(item.jumlah) === expectedQty &&
+          validateKelayakanRow(item).isValid
         );
       });
 
-      if (
-        !allConfigured ||
-        values.length < required.length
-      ) {
-        return [];
-      }
+      if (!allComplete) return [];
 
-      const score = weights.reduce((sub, w) => {
+      const summary = summarizeKelayakanUnit(values);
+      if (summary.invalidRows > 0 || summary.totalJumlah <= 0) return [];
 
-        const item = values.find(
-          (k) =>
-            k.komponen.toLowerCase() ===
-            w.komponen.toLowerCase()
-        );
-
-        if (!item || !item.jumlah) {
-          return sub;
-        }
-
-        return sub + (
-          Number(w.bobot) / 100
-        ) * (
-          (
-            item.baik * Number(w.skor_baik) +
-            item.rusak_ringan * Number(w.skor_rusak_ringan) +
-            (item.rusak_sedang || 0) *
-              Number(w.skor_rusak_sedang || 0) +
-            item.rusak_berat * Number(w.skor_rusak_berat)
-          ) / item.jumlah
-        );
-
-      }, 0);
-
-      return [Math.min(100, score)];
+      return [{
+        unitId: unit.id,
+        kodeWilayah: unit.kode_wilayah,
+        pctBaik: summary.pctBaik,
+      }];
     });
-
   }, [
-    units,
-    db.kelayakanWeights,
-    kelayakanItems
+    allUnits,
+    allKelayakanItems
   ]);
 
+  // Terapkan filter Dashboard hanya pada KPI tingkat kelayakan.
+  const eligibilityUnitScores = useMemo(() => {
+    if (selectedWilayah === ALL_WILAYAH) return allEligibilityUnitScores;
+    return allEligibilityUnitScores.filter(
+      (item) => item.kodeWilayah === selectedWilayah
+    );
+  }, [allEligibilityUnitScores, selectedWilayah]);
+
+  // Rata-rata persentase kondisi Baik dari unit yang checklist-nya lengkap.
   const averageEligibility = useMemo(() => {
-    if (!eligibilityScores.length) {
-      return null;
-    }
+    if (!eligibilityUnitScores.length) return null;
 
-    return eligibilityScores.reduce(
-      (sum, score) => sum + score,
+    return eligibilityUnitScores.reduce(
+      (sum, item) => sum + item.pctBaik,
       0
-    ) / eligibilityScores.length;
-  }, [
-    eligibilityScores
-  ]);
-
+    ) / eligibilityUnitScores.length;
+  }, [eligibilityUnitScores]);
 
   // ============================================================
   // DISTRIBUSI TIPE RUMAH
@@ -485,6 +474,100 @@ export const DashboardPage: React.FC<{
     wilayah,
     allUnitMetrics
   ]);
+
+
+  // ============================================================
+  // TINGKAT KELAYAKAN PER WILAYAH
+  // Menggunakan persentase kondisi Baik dari unit dengan checklist lengkap.
+  // Wilayah tanpa checklist lengkap tetap ditampilkan sebagai belum dinilai.
+  // ============================================================
+
+  const eligibilityByWilayah = useMemo((): DashboardEligibilityMetric[] => {
+    return wilayah.map((w) => {
+      const regionUnits = allUnits.filter(
+        (unit) => unit.kode_wilayah === w.kode_wilayah
+      );
+      const scored = allEligibilityUnitScores.filter(
+        (item) => item.kodeWilayah === w.kode_wilayah
+      );
+      const average = scored.length
+        ? scored.reduce((sum, item) => sum + item.pctBaik, 0) / scored.length
+        : null;
+
+      return {
+        kode: w.kode_wilayah,
+        unit: scored.length,
+        totalUnits: regionUnits.length,
+        eligibility: average === null ? null : Number(average.toFixed(1)),
+      };
+    }).sort((a, b) => a.kode.localeCompare(b.kode, undefined, { numeric: true }));
+  }, [wilayah, allUnits, allEligibilityUnitScores]);
+
+
+  // ============================================================
+  // PERBANDINGAN PENGHUNI AKTIF DENGAN KAPASITAS RUMAH
+  // Hitung per unit terlebih dahulu agar unit yang kelebihan penghuni
+  // tetap terdeteksi meskipun total per tipe rumah tampak seimbang.
+  // ============================================================
+
+  const occupancyByUnit = useMemo((): DashboardOccupancyUnitMetric[] => {
+    const residentsByUnit = new Map<string, number>();
+
+    residents.forEach((resident) => {
+      const unitId = String(resident.unit_id || '').trim();
+      if (!unitId) return;
+      residentsByUnit.set(unitId, (residentsByUnit.get(unitId) || 0) + 1);
+    });
+
+    return units.map((unit) => ({
+      key: unit.id,
+      kodeWilayah: unit.kode_wilayah,
+      type: unit.tipe_rumah,
+      nomorRumah: unit.nomor_rumah,
+      kapasitas: Math.max(0, Number(unit.kapasitas) || 0),
+      penghuni: residentsByUnit.get(unit.id) || 0,
+    })).sort((a, b) =>
+      a.type.localeCompare(b.type) ||
+      a.kodeWilayah.localeCompare(b.kodeWilayah, undefined, { numeric: true }) ||
+      a.nomorRumah.localeCompare(b.nomorRumah, undefined, { numeric: true })
+    );
+  }, [units, residents]);
+
+  const occupancyByType = useMemo((): DashboardOccupancyTypeMetric[] => {
+    return HOUSE_TYPES.map((type) => {
+      const typeUnits = occupancyByUnit.filter((unit) => unit.type === type);
+      const kapasitas = typeUnits.reduce((sum, unit) => sum + unit.kapasitas, 0);
+      const penghuni = typeUnits.reduce((sum, unit) => sum + unit.penghuni, 0);
+
+      return {
+        type,
+        unitCount: typeUnits.length,
+        kapasitas,
+        penghuni,
+        occupancyPct: kapasitas > 0 ? Number((penghuni / kapasitas * 100).toFixed(1)) : null,
+        overCapacityUnits: typeUnits.filter((unit) => unit.kapasitas > 0 && unit.penghuni > unit.kapasitas).length,
+      };
+    }).filter((item) => item.unitCount > 0);
+  }, [occupancyByUnit]);
+
+  const occupancySummary = useMemo(() => {
+    const totalCapacity = occupancyByUnit.reduce((sum, unit) => sum + unit.kapasitas, 0);
+    const totalResidents = occupancyByUnit.reduce((sum, unit) => sum + unit.penghuni, 0);
+    const overCapacityUnits = occupancyByUnit.filter(
+      (unit) => unit.kapasitas > 0 && unit.penghuni > unit.kapasitas
+    );
+    const capacityNotConfigured = occupancyByUnit.filter(
+      (unit) => unit.kapasitas <= 0
+    );
+
+    return {
+      totalCapacity,
+      totalResidents,
+      occupancyPct: totalCapacity > 0 ? totalResidents / totalCapacity * 100 : null,
+      overCapacityUnits,
+      capacityNotConfigured,
+    };
+  }, [occupancyByUnit]);
 
 
   // ============================================================
@@ -675,38 +758,6 @@ export const DashboardPage: React.FC<{
       {/* KPI CARDS */}
       {/* ====================================================== */}
 
-      {/* FILTER WILAYAH DASHBOARD */}
-<GlassCard className="!p-3 sm:!p-4">
-  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-
-    <div>
-      <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-        <MapPin className="h-4 w-4 text-emerald-600" />
-        Filter Wilayah
-      </div>
-
-      <p className="mt-1 text-xs text-slate-500">
-        Pilih wilayah untuk melihat ringkasan data perumahan.
-      </p>
-    </div>
-
-    <select
-      value={selectedWilayah}
-      onChange={(e) => setSelectedWilayah(e.target.value)}
-      className="input-glass !w-full sm:!w-64"
-    >
-      <option value={ALL_WILAYAH}>Semua Wilayah</option>
-
-      {wilayah.map((w) => (
-        <option key={w.id} value={w.kode_wilayah}>
-          {w.kode_wilayah}
-        </option>
-      ))}
-    </select>
-
-  </div>
-</GlassCard>
-
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
 
         <KpiCard
@@ -740,13 +791,13 @@ export const DashboardPage: React.FC<{
           title="Tingkat Kelayakan"
           value={
             averageEligibility === null
-              ? 'Belum diatur'
+              ? 'Belum dinilai'
               : `${averageEligibility.toFixed(1)}%`
           }
           subtitle={
             averageEligibility === null
-              ? 'Belum ada unit dengan penilaian berbobot lengkap'
-              : `${eligibilityScores.length} unit telah dinilai`
+              ? 'Belum ada unit dengan checklist kondisi lengkap'
+              : `${eligibilityUnitScores.length} dari ${units.length} unit dinilai lengkap`
           }
           progressPct={averageEligibility ?? 0}
           icon={<ShieldCheck className="h-5 w-5" />}
@@ -766,32 +817,26 @@ export const DashboardPage: React.FC<{
 
 
       {/* ====================================================== */}
-      {/* CHART DISTRIBUSI DAN INVENTARIS PER WILAYAH */}
+      {/* TIGA GRAFIK UTAMA DASHBOARD */}
       {/* ====================================================== */}
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12 lg:items-stretch">
 
-
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-span-4">
         {/* DISTRIBUSI TIPE RUMAH */}
-        <GlassCard className="min-w-0 lg:col-span-5">
-
+        <GlassCard className="min-w-0">
           <div className="mb-3">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
               Distribusi Tipe Rumah
             </h3>
-
             <p className="text-xs text-slate-500">
               Jumlah unit berdasarkan tipe rumah · {filterDescription}.
             </p>
           </div>
 
-
-          <div className="h-[250px] w-full">
-
+          <div className="h-[230px] w-full sm:h-[260px]">
             <ResponsiveContainer width="100%" height="100%">
-
               <PieChart>
-
                 <Pie
                   data={byType.filter((x) => x.total > 0)}
                   dataKey="total"
@@ -799,156 +844,308 @@ export const DashboardPage: React.FC<{
                   innerRadius={58}
                   outerRadius={92}
                   paddingAngle={3}
+                  stroke="none"
                 >
                   {byType.map((entry, index) => (
-                    <Cell
-                      key={entry.type}
-                      fill={TYPE_COLORS[index]}
-                    />
+                    <Cell key={entry.type} fill={TYPE_COLORS[index]} />
                   ))}
                 </Pie>
-
                 <Tooltip
-                  formatter={(value) => [
-                    `${value} unit`,
-                    'Jumlah'
-                  ]}
+                  formatter={(value) => [`${value} unit`, 'Jumlah']}
+                  contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,.25)', fontSize: 12 }}
                 />
-
               </PieChart>
-
             </ResponsiveContainer>
-
           </div>
 
-
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-3 2xl:grid-cols-6">
             {byType.map((item, index) => (
               <div
                 key={item.type}
                 className="rounded-lg bg-slate-100/80 p-2 text-center dark:bg-slate-800/70"
               >
-                <div
-                  className="text-[10px] font-bold"
-                  style={{ color: TYPE_COLORS[index] }}
-                >
+                <div className="text-[10px] font-bold" style={{ color: TYPE_COLORS[index] }}>
                   {item.type}
                 </div>
-
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white">
                   {item.total}
                 </div>
               </div>
             ))}
-
           </div>
-
         </GlassCard>
 
-
-        {/* KELENGKAPAN INVENTARIS SELURUH WILAYAH */}
-        <GlassCard className="min-w-0 lg:col-span-7">
-
+        {/* PERBANDINGAN PENGHUNI DAN KAPASITAS PER TIPE RUMAH */}
+        <GlassCard className="min-w-0">
           <div className="mb-3">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Penghuni vs Kapasitas Rumah
+            </h3>
+            <p className="text-xs text-slate-500">
+              Perbandingan jumlah penghuni aktif dengan kapasitas seluruh unit per tipe rumah.
+            </p>
+          </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-xl bg-slate-100/80 p-2 dark:bg-slate-800/70">
+              <div className="text-[9px] font-semibold text-slate-500">Penghuni aktif</div>
+              <div className="mt-1 text-base font-extrabold text-slate-900 dark:text-white">
+                {occupancySummary.totalResidents.toLocaleString('id-ID')}
+              </div>
+              <div className="text-[9px] text-slate-500">orang</div>
+            </div>
+            <div className="rounded-xl bg-slate-100/80 p-2 dark:bg-slate-800/70">
+              <div className="text-[9px] font-semibold text-slate-500">Kapasitas</div>
+              <div className="mt-1 text-base font-extrabold text-slate-900 dark:text-white">
+                {occupancySummary.totalCapacity.toLocaleString('id-ID')}
+              </div>
+              <div className="text-[9px] text-slate-500">orang</div>
+            </div>
+            <div className="rounded-xl bg-slate-100/80 p-2 dark:bg-slate-800/70">
+              <div className="text-[9px] font-semibold text-slate-500">Tingkat hunian</div>
+              <div className={`mt-1 text-base font-extrabold ${
+                occupancySummary.occupancyPct === null
+                  ? 'text-slate-500'
+                  : occupancySummary.occupancyPct > 100
+                    ? 'text-rose-600'
+                    : 'text-emerald-600'
+              }`}>
+                {occupancySummary.occupancyPct === null
+                  ? '—'
+                  : `${occupancySummary.occupancyPct.toFixed(1)}%`}
+              </div>
+              <div className="text-[9px] text-slate-500">dari kapasitas</div>
+            </div>
+          </div>
 
-              <div>
+          {occupancyByType.length > 0 ? (
+            <div className="mt-3 h-[230px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={occupancyByType}
+                  margin={{ top: 6, right: 4, left: -16, bottom: 2 }}
+                  barCategoryGap="24%"
+                >
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                  <XAxis dataKey="type" tick={{ fontSize: 10, fontWeight: 600 }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 9 }} axisLine={false} tickLine={false} width={32} />
+                  <Tooltip
+                    formatter={(value, name) => [`${Number(value ?? 0).toLocaleString('id-ID')} orang`, name]}
+                    labelFormatter={(label, payload) => {
+                      const item = payload?.[0]?.payload as DashboardOccupancyTypeMetric | undefined;
+                      const ratio = item?.occupancyPct === null || item?.occupancyPct === undefined
+                        ? 'kapasitas belum diatur'
+                        : `${item.occupancyPct.toFixed(1)}% terisi`;
+                      return `Tipe ${label} · ${item?.unitCount ?? 0} unit · ${ratio}`;
+                    }}
+                    contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,.25)', fontSize: 11 }}
+                  />
+                  <Legend verticalAlign="top" height={24} wrapperStyle={{ fontSize: 9 }} />
+                  <Bar dataKey="kapasitas" name="Kapasitas maksimal" fill="#64748b" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="penghuni" name="Penghuni aktif" fill="#0d9b78" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="mt-3 flex h-[180px] items-center justify-center text-center text-xs text-slate-500">
+              Belum ada unit rumah pada filter wilayah ini.
+            </div>
+          )}
+
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {occupancyByType.map((item) => (
+              <div key={item.type} className="rounded-lg border border-slate-200/70 p-2 dark:border-slate-700">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold text-slate-500">{item.type}</span>
+                  <span className="text-[9px] text-slate-400">{item.unitCount} unit</span>
+                </div>
+                <div className="mt-1 text-xs font-extrabold text-slate-900 dark:text-white">
+                  {item.penghuni} / {item.kapasitas} orang
+                </div>
+                <div className={`mt-0.5 text-[9px] font-semibold ${
+                  item.occupancyPct !== null && item.occupancyPct > 100
+                    ? 'text-rose-600'
+                    : 'text-emerald-600'
+                }`}>
+                  {item.occupancyPct === null ? 'Kapasitas belum diatur' : `${item.occupancyPct.toFixed(1)}% terisi`}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {occupancySummary.overCapacityUnits.length > 0 && (
+            <div className="mt-3 rounded-xl border border-rose-500/25 bg-rose-500/5 p-3">
+              <div className="text-[10px] font-bold text-rose-600 dark:text-rose-300">
+                {occupancySummary.overCapacityUnits.length} unit melebihi kapasitas
+              </div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {occupancySummary.overCapacityUnits.slice(0, 5).map((unit) => (
+                  <span key={unit.key} className="rounded-md bg-rose-500/10 px-2 py-1 text-[9px] font-semibold text-rose-700 dark:text-rose-200">
+                    {unit.kodeWilayah} · {unit.nomorRumah} ({unit.penghuni}/{unit.kapasitas})
+                  </span>
+                ))}
+                {occupancySummary.overCapacityUnits.length > 5 && (
+                  <span className="px-1 py-1 text-[9px] text-rose-600">
+                    +{occupancySummary.overCapacityUnits.length - 5} unit lainnya
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {occupancySummary.capacityNotConfigured.length > 0 && (
+            <p className="mt-2 text-[9px] text-amber-600 dark:text-amber-300">
+              {occupancySummary.capacityNotConfigured.length} unit belum memiliki kapasitas yang diatur.
+            </p>
+          )}
+
+          <p className="mt-2 text-[9px] leading-relaxed text-slate-400">
+            Tingkat hunian = total penghuni aktif ÷ total kapasitas × 100%. Nilai dapat lebih dari 100% jika ada kelebihan penghuni.
+          </p>
+        </GlassCard>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-span-8 lg:grid-rows-2">
+
+          {/* KELENGKAPAN INVENTARIS PER WILAYAH - BATANG VERTIKAL */}
+          <GlassCard className="min-w-0 lg:h-full lg:min-h-0 lg:flex lg:flex-col">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   Kelengkapan Inventaris per Wilayah
                 </h3>
-
                 <p className="text-xs text-slate-500">
-                  Rata-rata kelengkapan inventaris berdasarkan Master Wilayah.
+                  Rata-rata kelengkapan inventaris dari unit yang memiliki standar.
+                </p>
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Klik batang untuk memfilter Dashboard ke wilayah tersebut.
                 </p>
               </div>
-
-              <span className="rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+              <span className="shrink-0 rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                 {inventoryByWilayah.length} Wilayah
               </span>
-
             </div>
 
-            <p className="mt-1 text-[10px] text-slate-400">
-              Grafik selalu menampilkan seluruh wilayah aktif yang dapat diakses,
-              terlepas dari filter Dashboard.
-            </p>
+            {inventoryByWilayah.length > 0 ? (
+              <div className="overflow-x-auto pb-1 lg:min-h-0 lg:flex-1">
+                <div className="h-[270px] min-w-[650px] sm:h-[300px] sm:min-w-0 lg:h-full lg:min-h-[270px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={inventoryByWilayah}
+                      margin={{ top: 18, right: 12, left: 0, bottom: 10 }}
+                      barCategoryGap="28%"
+                      onClick={(state: any) => {
+                        const code = state?.activePayload?.[0]?.payload?.kode;
+                        if (typeof code === 'string') {
+                          setSelectedWilayah((current) => current === code ? ALL_WILAYAH : code);
+                        }
+                      }}
+                    >
+                      <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                      <XAxis dataKey="kode" tick={{ fontSize: 10, fontWeight: 600 }} interval={0} axisLine={false} tickLine={false} />
+                      <YAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} tickFormatter={(value) => `${value}%`} axisLine={false} tickLine={false} width={42} />
+                      <Tooltip
+                        formatter={(value) => [`${Number(value ?? 0).toFixed(1)}%`, 'Kelengkapan Inventaris']}
+                        labelFormatter={(label) => `Wilayah ${label}`}
+                        contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,.25)', fontSize: 12 }}
+                      />
+                      <Bar dataKey="inventory" name="Kelengkapan Inventaris" radius={[6, 6, 0, 0]} maxBarSize={24} cursor="pointer">
+                        {inventoryByWilayah.map((item) => (
+                          <Cell
+                            key={item.kode}
+                            fill={selectedWilayah === item.kode ? '#f59e0b' : '#0d9b78'}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            ) : (
+              <div className="flex h-[220px] items-center justify-center text-center text-xs text-slate-500">
+                Master wilayah belum tersedia untuk akun ini.
+              </div>
+            )}
+          </GlassCard>
 
-          </div>
-
-
-          {inventoryByWilayah.length > 0 ? (
-
-            <div className="h-[520px] w-full">
-
-              <ResponsiveContainer width="100%" height="100%">
-
-                <BarChart
-                  data={inventoryByWilayah}
-                  layout="vertical"
-                  margin={{
-                    top: 4,
-                    right: 20,
-                    left: 6,
-                    bottom: 4
-                  }}
-                >
-
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="rgba(148,163,184,0.2)"
-                  />
-
-                  <XAxis
-                    type="number"
-                    domain={[0, 100]}
-                    tick={{ fontSize: 10 }}
-                    tickFormatter={(value) => `${value}%`}
-                  />
-
-                  <YAxis
-                    type="category"
-                    dataKey="kode"
-                    width={48}
-                    tick={{
-                      fontSize: 10,
-                      fontWeight: 600
-                    }}
-                  />
-
-                  <Tooltip
-                    formatter={(value) => [
-                      `${value}%`,
-                      'Kelengkapan Inventaris'
-                    ]}
-                    labelFormatter={(label) => `Wilayah ${label}`}
-                  />
-
-                  <Bar
-                    dataKey="inventory"
-                    name="Kelengkapan"
-                    fill="#0d9b78"
-                    radius={[0, 6, 6, 0]}
-                    maxBarSize={18}
-                  />
-
-                </BarChart>
-
-              </ResponsiveContainer>
-
+          {/* TINGKAT KELAYAKAN PER WILAYAH - BATANG VERTIKAL */}
+          <GlassCard className="min-w-0 lg:h-full lg:min-h-0 lg:flex lg:flex-col">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Tingkat Kelayakan per Wilayah
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Rata-rata persentase kondisi Baik dari checklist rumah yang lengkap.
+                </p>
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Checklist belum lengkap tidak dianggap 0%; wilayah tersebut ditandai belum dinilai. Klik batang untuk memfilter Dashboard.
+                </p>
+              </div>
+              <span className="shrink-0 rounded-lg bg-sky-500/10 px-2.5 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                {eligibilityByWilayah.length} Wilayah
+              </span>
             </div>
 
-          ) : (
+            {eligibilityByWilayah.length > 0 ? (
+              <div className="overflow-x-auto pb-1 lg:min-h-0 lg:flex-1">
+                <div className="h-[270px] min-w-[650px] sm:h-[300px] sm:min-w-0 lg:h-full lg:min-h-[270px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={eligibilityByWilayah}
+                      margin={{ top: 18, right: 12, left: 0, bottom: 10 }}
+                      barCategoryGap="28%"
+                      onClick={(state: any) => {
+                        const code = state?.activePayload?.[0]?.payload?.kode;
+                        if (typeof code === 'string') {
+                          setSelectedWilayah((current) => current === code ? ALL_WILAYAH : code);
+                        }
+                      }}
+                    >
+                      <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                      <XAxis dataKey="kode" tick={{ fontSize: 10, fontWeight: 600 }} interval={0} axisLine={false} tickLine={false} />
+                      <YAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} tickFormatter={(value) => `${value}%`} axisLine={false} tickLine={false} width={42} />
+                      <Tooltip
+                        formatter={(value, _name, item) => value === null || value === undefined
+                          ? ['Belum dinilai', 'Tingkat Kelayakan']
+                          : [`${Number(value).toFixed(1)}%`, 'Kondisi Baik']}
+                        labelFormatter={(label, payload) => {
+                          const item = payload?.[0]?.payload as DashboardEligibilityMetric | undefined;
+                          return `Wilayah ${label} · ${item?.unit ?? 0}/${item?.totalUnits ?? 0} unit dinilai lengkap`;
+                        }}
+                        contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,.25)', fontSize: 12 }}
+                      />
+                      <Bar dataKey="eligibility" name="Tingkat Kelayakan" radius={[6, 6, 0, 0]} maxBarSize={24} cursor="pointer">
+                        {eligibilityByWilayah.map((item) => (
+                          <Cell
+                            key={item.kode}
+                            fill={selectedWilayah === item.kode ? '#f59e0b' : '#0ea5e9'}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            ) : (
+              <div className="flex h-[220px] items-center justify-center text-center text-xs text-slate-500">
+                Master wilayah belum tersedia untuk akun ini.
+              </div>
+            )}
 
-            <div className="flex h-[280px] items-center justify-center text-center text-xs text-slate-500">
-              Master wilayah belum tersedia untuk akun ini.
+            <div className="mt-2 flex flex-wrap gap-2 text-[10px] text-slate-500">
+              {eligibilityByWilayah.filter((item) => item.unit === 0).length > 0 && (
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 dark:bg-slate-800">
+                  {eligibilityByWilayah.filter((item) => item.unit === 0).length} wilayah belum memiliki checklist lengkap
+                </span>
+              )}
+              <span className="rounded-full bg-sky-500/10 px-2.5 py-1 text-sky-700 dark:text-sky-300">
+                {allEligibilityUnitScores.length} unit sudah dinilai lengkap
+              </span>
             </div>
+          </GlassCard>
 
-          )}
-
-        </GlassCard>
-
+        </div>
       </div>
 
 

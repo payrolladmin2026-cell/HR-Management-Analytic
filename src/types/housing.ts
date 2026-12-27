@@ -119,6 +119,15 @@ export interface InventoryDetailItem {
   updated_at?: string;
 }
 
+export interface KelayakanUnitPhoto {
+  unit_index: number;
+  label: string;
+  drive_file_id: string;
+  foto_url: string;
+  captured_at: string;
+  uploaded_at: string;
+}
+
 export interface KelayakanDetailItem {
   id: string;
   kode_wilayah: string;
@@ -134,6 +143,8 @@ export interface KelayakanDetailItem {
   baik: number;
   keterangan: string;
   tanggal_cek: string;
+  // JSON berisi dokumentasi foto masing-masing unit komponen di Google Drive.
+  foto_unit_json?: string;
   is_trial: boolean;
   trial_batch_id: string;
   updated_at?: string;

@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import {
   ArrowLeft, Building2, House, PackageCheck, ShieldCheck, Users, Search,
   Plus, Download, Upload, ChevronRight, QrCode, Edit3, Trash2,
-  Layers, Save, FileSpreadsheet
+  Layers, Save, FileSpreadsheet, Camera, Image as ImageIcon, Loader2
 } from 'lucide-react';
 import { useData } from '../context/DataDraftContext';
 import { useAuth } from '../context/AuthContext';
@@ -11,6 +11,7 @@ import { GlassCard, StatusBadge, EmptyState, MiniProgressBar } from '../componen
 import { Modal } from '../components/Modal';
 import { QrModal } from '../components/QrModal';
 import { APP_CONFIG } from '../config/appConfig';
+import { uploadPhotoGas } from '../services/gasApi';
 import { KELAYAKAN_COMPONENTS } from '../data/templates';
 import {
   buildUid, calcInventoryItemAchievement, fmtPct, summarizeInventoryUnit,
@@ -18,7 +19,7 @@ import {
 } from '../services/analytics';
 import {
   HouseType, UnitRecord, InventoryDetailItem, InventoryTemplateItem,
-  KelayakanDetailItem, PenghuniRecord, CollectionKey
+  KelayakanDetailItem, KelayakanUnitPhoto, PenghuniRecord, CollectionKey
 } from '../types/housing';
 
 type ModuleKey = 'perumahan' | 'inventaris' | 'kelayakan' | 'penghuni';
@@ -88,6 +89,57 @@ const formatPctId = (value: number) =>
     maximumFractionDigits: 2
   })}%`;
 
+const parseKelayakanPhotos = (raw?: string): KelayakanUnitPhoto[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is KelayakanUnitPhoto =>
+      Boolean(
+        item &&
+        Number.isFinite(Number(item.unit_index)) &&
+        typeof item.drive_file_id === 'string' &&
+        typeof item.foto_url === 'string'
+      )
+    );
+  } catch {
+    return [];
+  }
+};
+
+const compressCameraPhoto = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Browser tidak dapat memproses foto kamera.');
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch (error) {
+        reject(error);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('File foto tidak dapat dibaca.'));
+    };
+    image.src = objectUrl;
+  });
+
+const driveImagePreview = (photo: KelayakanUnitPhoto) =>
+  photo.drive_file_id
+    ? `https://drive.google.com/uc?export=view&id=${encodeURIComponent(photo.drive_file_id)}`
+    : photo.foto_url;
+
 // Validasi angka bilangan bulat non-negatif dari Excel.
 const parseOptionalCount = (value: unknown): number | null => {
   const raw = clean(value);
@@ -111,7 +163,7 @@ export const UnitWilayahHousingPage: React.FC<{
 
   const { db, showTrial, queueUpsert, queueDelete } = useData();
 
-  const { user, canEdit, isAdmin, canAccessWilayah } = useAuth();
+  const { user, session, canEdit, isAdmin, canAccessWilayah } = useAuth();
 
   // HROPS hanya membaca master standar.
   // Admin, HRPA, dan KTU tetap mengikuti izin operasional masing-masing.
@@ -119,6 +171,7 @@ export const UnitWilayahHousingPage: React.FC<{
 
   const fileRef = useRef<HTMLInputElement>(null);
   const standardFileRef = useRef<HTMLInputElement>(null);
+  const kelayakanPhotoInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   const [module, setModule] = useState<ModuleKey | null>(null);
 
@@ -133,6 +186,9 @@ export const UnitWilayahHousingPage: React.FC<{
   const [unitId, setUnitId] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
+  const [detailSearch, setDetailSearch] = useState('');
+  const [kelayakanPhotos, setKelayakanPhotos] = useState<KelayakanUnitPhoto[]>([]);
+  const [photoUploadingUnit, setPhotoUploadingUnit] = useState<number | null>(null);
 
   const [unitModal, setUnitModal] = useState(false);
   const [editingUnit, setEditingUnit] = useState<UnitRecord | null>(null);
@@ -309,6 +365,38 @@ export const UnitWilayahHousingPage: React.FC<{
     [db.penghuni, selectedUnit, showTrial]
   );
 
+  const normalizedDetailSearch = detailSearch.trim().toLocaleLowerCase('id-ID');
+
+  const filteredInventoryForUnit = useMemo(
+    () => inventoryForUnit.filter((item) =>
+      !normalizedDetailSearch ||
+      `${item.nama_barang} ${item.spesifikasi} ${item.keterangan} ${item.status_item}`
+        .toLocaleLowerCase('id-ID')
+        .includes(normalizedDetailSearch)
+    ),
+    [inventoryForUnit, normalizedDetailSearch]
+  );
+
+  const filteredKelayakanForUnit = useMemo(
+    () => kelayakanForUnit.filter((item) =>
+      !normalizedDetailSearch ||
+      `${item.komponen} ${item.satuan} ${item.keterangan}`
+        .toLocaleLowerCase('id-ID')
+        .includes(normalizedDetailSearch)
+    ),
+    [kelayakanForUnit, normalizedDetailSearch]
+  );
+
+  const filteredPenghuniForUnit = useMemo(
+    () => penghuniForUnit.filter((person) =>
+      !normalizedDetailSearch ||
+      `${person.nama} ${person.nik || ''} ${person.jabatan} ${person.golongan} ${person.status_nikah} ${person.jenis_karyawan} ${person.status_huni}`
+        .toLocaleLowerCase('id-ID')
+        .includes(normalizedDetailSearch)
+    ),
+    [penghuniForUnit, normalizedDetailSearch]
+  );
+
   const canSeeTemplates =
     user?.role === 'Admin' || user?.role === 'HROPS';
 
@@ -329,6 +417,7 @@ export const UnitWilayahHousingPage: React.FC<{
     setType(null);
     setUnitId(null);
     setSearch('');
+    setDetailSearch('');
     setImportPreview(null);
     setStandardImportPreview(null);
     setInventorySection('units');
@@ -348,6 +437,7 @@ export const UnitWilayahHousingPage: React.FC<{
     setType(null);
     setUnitId(null);
     setSearch('');
+    setDetailSearch('');
     setImportPreview(null);
     setStandardImportPreview(null);
     setInventorySection('units');
@@ -357,6 +447,7 @@ export const UnitWilayahHousingPage: React.FC<{
   const switchModuleFromUnit = (m: ModuleKey) => {
     setModule(m);
     setSearch('');
+    setDetailSearch('');
     setImportPreview(null);
     setStandardImportPreview(null);
     setInventorySection('units');
@@ -368,17 +459,20 @@ export const UnitWilayahHousingPage: React.FC<{
     setType(null);
     setUnitId(null);
     setSearch('');
+    setDetailSearch('');
   };
 
   const goType = (houseType: HouseType) => {
     setType(houseType);
     setUnitId(null);
     setSearch('');
+    setDetailSearch('');
   };
 
   const back = () => {
     if (unitId) {
       setUnitId(null);
+      setDetailSearch('');
     } else if (type) {
       setType(null);
     } else if (wilayah) {
@@ -645,6 +739,7 @@ export const UnitWilayahHousingPage: React.FC<{
 
   const openKelayakanEdit = (item: KelayakanDetailItem) => {
     setKelayakanModal(item);
+    setKelayakanPhotos(parseKelayakanPhotos(item.foto_unit_json));
 
     setKelForm({
       rusak_berat: String(item.rusak_berat ?? 0),
@@ -652,6 +747,74 @@ export const UnitWilayahHousingPage: React.FC<{
       baik: String(item.baik ?? 0),
       keterangan: item.keterangan
     });
+  };
+
+  const handleKelayakanPhotoChange = async (unitIndex: number, file?: File) => {
+    if (!file || !kelayakanModal) return;
+
+    if (!session?.token) {
+      window.alert('Login melalui akun Cloud diperlukan agar foto dapat disimpan ke Google Drive.');
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      window.alert('File yang dipilih harus berupa foto.');
+      return;
+    }
+
+    const capturedAt = new Date().toISOString();
+    setPhotoUploadingUnit(unitIndex);
+
+    try {
+      const compressedDataUrl = await compressCameraPhoto(file);
+      const safeComponent = kelayakanModal.komponen
+        .replace(/[^a-z0-9]+/gi, '_')
+        .replace(/^_+|_+$/g, '');
+      const fileName = `KEL_${kelayakanModal.kode_wilayah}_${kelayakanModal.nomor_rumah}_${safeComponent}_${unitIndex}_${Date.now()}.jpg`;
+      const result = await uploadPhotoGas(
+        session.token,
+        fileName,
+        'image/jpeg',
+        compressedDataUrl
+      );
+
+      if (!result.ok || !result.id || !result.url) {
+        throw new Error(result.error || 'Foto gagal disimpan ke Google Drive.');
+      }
+
+      const label = `${kelayakanModal.komponen} ${unitIndex}`;
+      const nextPhotos: KelayakanUnitPhoto[] = [
+        ...kelayakanPhotos.filter((photo) => photo.unit_index !== unitIndex),
+        {
+          unit_index: unitIndex,
+          label,
+          drive_file_id: result.id,
+          foto_url: result.url,
+          captured_at: capturedAt,
+          uploaded_at: new Date().toISOString(),
+        },
+      ].sort((a, b) => a.unit_index - b.unit_index);
+
+      const updatedRecord: KelayakanDetailItem = {
+        ...kelayakanModal,
+        foto_unit_json: JSON.stringify(nextPhotos),
+      };
+
+      setKelayakanPhotos(nextPhotos);
+      setKelayakanModal(updatedRecord);
+      queueUpsert(
+        'kelayakanItems',
+        updatedRecord,
+        `Foto ${label} · ${updatedRecord.nomor_rumah}`,
+        'Dokumentasi foto unit komponen tersimpan di Google Drive.'
+      );
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPhotoUploadingUnit(null);
+      const input = kelayakanPhotoInputRefs.current[unitIndex];
+      if (input) input.value = '';
+    }
   };
 
   const saveKelayakan = (e: React.FormEvent) => {
@@ -685,7 +848,8 @@ export const UnitWilayahHousingPage: React.FC<{
       // Setelah diperiksa ulang, data menggunakan tiga kondisi.
       rusak_sedang: 0,
       keterangan: kelForm.keterangan.trim(),
-      tanggal_cek: new Date().toISOString().slice(0, 10)
+      tanggal_cek: new Date().toISOString().slice(0, 10),
+      foto_unit_json: JSON.stringify(kelayakanPhotos)
     };
 
     queueUpsert(
@@ -2041,9 +2205,9 @@ export const UnitWilayahHousingPage: React.FC<{
   const activeUnits = moduleUnits.filter(
     (u) =>
       !search ||
-      `${u.nomor_rumah} ${u.tipe_rumah} ${u.kategori_mess}`
-        .toLowerCase()
-        .includes(search.toLowerCase())
+      `${u.nomor_rumah} ${u.tipe_rumah} ${u.kategori_mess} ${u.status_unit} ${u.jarak_pabrik} ${u.catatan}`
+        .toLocaleLowerCase('id-ID')
+        .includes(search.toLocaleLowerCase('id-ID'))
   );
 
   const totalInvWeight = templatesForUnit.reduce(
@@ -2778,7 +2942,7 @@ export const UnitWilayahHousingPage: React.FC<{
                 <div className="flex flex-wrap gap-2">
                   <input
                     className="input-glass !w-auto min-w-[160px] !py-2 text-xs"
-                    placeholder="Cari nomor rumah..."
+                    placeholder={module === 'perumahan' ? 'Cari rumah / kategori / status...' : 'Cari nomor rumah...'}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -2827,7 +2991,10 @@ export const UnitWilayahHousingPage: React.FC<{
                   <button
                     key={u.id}
                     type="button"
-                    onClick={() => setUnitId(u.id)}
+                    onClick={() => {
+                      setUnitId(u.id);
+                      setDetailSearch('');
+                    }}
                     className="rounded-2xl border border-slate-200 bg-white/80 p-4 text-left shadow-sm transition hover:border-emerald-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900/70"
                   >
                     <div className="flex items-center justify-between">
@@ -2870,11 +3037,13 @@ export const UnitWilayahHousingPage: React.FC<{
                 <div className="col-span-full">
                   <EmptyState
                     icon={<House />}
-                    title="Belum ada unit pada tipe ini"
+                    title={search ? 'Rumah tidak ditemukan' : 'Belum ada unit pada tipe ini'}
                     description={
-                      module === 'perumahan'
-                        ? 'Tambahkan nomor rumah atau gunakan Import Template untuk memasukkan banyak unit sekaligus.'
-                        : 'Belum ada unit. Daftarkan rumah pada Data Perumahan terlebih dahulu.'
+                      search
+                        ? 'Tidak ada rumah yang cocok dengan kata kunci pencarian. Coba kata kunci lain.'
+                        : module === 'perumahan'
+                          ? 'Tambahkan nomor rumah atau gunakan Import Template untuk memasukkan banyak unit sekaligus.'
+                          : 'Belum ada unit. Daftarkan rumah pada Data Perumahan terlebih dahulu.'
                     }
                   />
                 </div>
@@ -3077,10 +3246,24 @@ export const UnitWilayahHousingPage: React.FC<{
               </div>
             </GlassCard>
 
+            <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white/70 p-3 dark:border-slate-800 dark:bg-slate-900/50 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative w-full sm:max-w-md">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  className="input-glass !pl-9 !py-2 text-xs"
+                  placeholder="Cari nama barang, spesifikasi, kondisi..."
+                  value={detailSearch}
+                  onChange={(e) => setDetailSearch(e.target.value)}
+                />
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {filteredInventoryForUnit.length} dari {inventoryForUnit.length} item
+              </span>
+            </div>
 
-            {inventoryForUnit.length > 0 ? (
+            {filteredInventoryForUnit.length > 0 ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {inventoryForUnit.map((item) => {
+                {filteredInventoryForUnit.map((item) => {
                   const calc = calcInventoryItemAchievement(item);
 
                   return (
@@ -3156,6 +3339,12 @@ export const UnitWilayahHousingPage: React.FC<{
                   );
                 })}
               </div>
+            ) : inventoryForUnit.length > 0 ? (
+              <EmptyState
+                icon={<Search />}
+                title="Data inventaris tidak ditemukan"
+                description="Coba gunakan kata kunci lain untuk mencari barang pada unit ini."
+              />
             ) : (
               <EmptyState
                 icon={<PackageCheck />}
@@ -3188,11 +3377,22 @@ export const UnitWilayahHousingPage: React.FC<{
             </p>
           </div>
 
-          <div className="rounded-xl bg-slate-100 px-3 py-2 text-xs dark:bg-slate-800">
-            Komponen diperiksa:
-            <strong className="ml-1">
-              {completedKelayakanComponents.length} / {requiredKelayakanComponents.length}
-            </strong>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            <div className="rounded-xl bg-slate-100 px-3 py-2 text-xs dark:bg-slate-800">
+              Komponen diperiksa:
+              <strong className="ml-1">
+                {completedKelayakanComponents.length} / {requiredKelayakanComponents.length}
+              </strong>
+            </div>
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                className="input-glass !pl-9 !py-2 text-xs"
+                placeholder="Cari komponen, mis. meteran listrik..."
+                value={detailSearch}
+                onChange={(e) => setDetailSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
@@ -3306,15 +3506,16 @@ export const UnitWilayahHousingPage: React.FC<{
           </div>
         )}
 
-        {kelayakanForUnit.length > 0 ? (
+        {filteredKelayakanForUnit.length > 0 ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {kelayakanForUnit.map((item) => {
+            {filteredKelayakanForUnit.map((item) => {
               const hasLegacyData =
                 Number(item.rusak_sedang || 0) > 0;
 
               const rowValid =
                 validateKelayakanRow(item).isValid &&
                 !hasLegacyData;
+              const photoCount = parseKelayakanPhotos(item.foto_unit_json).length;
 
               return (
                 <div
@@ -3331,15 +3532,20 @@ export const UnitWilayahHousingPage: React.FC<{
                       </div>
                     </div>
 
-                    <span
-                      className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${
-                        rowValid
-                          ? 'bg-emerald-500/10 text-emerald-600'
-                          : 'bg-amber-500/10 text-amber-600'
-                      }`}
-                    >
-                      {rowValid ? 'Lengkap' : 'Perlu diperiksa'}
-                    </span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <span
+                        className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                          rowValid
+                            ? 'bg-emerald-500/10 text-emerald-600'
+                            : 'bg-amber-500/10 text-amber-600'
+                        }`}
+                      >
+                        {rowValid ? 'Lengkap' : 'Perlu diperiksa'}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {photoCount}/{Math.max(0, Math.floor(Number(item.jumlah) || 0))} Foto
+                      </span>
+                    </div>
                   </div>
 
                   <div className="mt-3 grid grid-cols-3 gap-2">
@@ -3389,6 +3595,15 @@ export const UnitWilayahHousingPage: React.FC<{
               );
             })}
           </div>
+        ) : kelayakanForUnit.length > 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
+            <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+              Komponen tidak ditemukan
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Tidak ada komponen yang cocok dengan kata kunci pencarian.
+            </p>
+          </div>
         ) : (
           <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
             <div className="text-sm font-semibold text-slate-600 dark:text-slate-300">
@@ -3424,23 +3639,37 @@ export const UnitWilayahHousingPage: React.FC<{
                   </div>
                 </div>
 
-                {canEditOperational && (
-                  <button
-                    type="button"
-                    onClick={() => setPenghuniModal(true)}
-                    className="btn-primary text-xs"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Tambah Penghuni
-                  </button>
-                )}
+                <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      className="input-glass !pl-9 !py-2 text-xs"
+                      placeholder="Cari nama, jabatan, NIK..."
+                      value={detailSearch}
+                      onChange={(e) => setDetailSearch(e.target.value)}
+                    />
+                  </div>
+                  {canEditOperational && (
+                    <button
+                      type="button"
+                      onClick={() => setPenghuniModal(true)}
+                      className="btn-primary text-xs"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Tambah Penghuni
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500">
+                Menampilkan {filteredPenghuniForUnit.length} dari {penghuniForUnit.length} penghuni
               </div>
             </GlassCard>
 
 
-            {penghuniForUnit.length > 0 ? (
+            {filteredPenghuniForUnit.length > 0 ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {penghuniForUnit.map((p) => (
+                {filteredPenghuniForUnit.map((p) => (
                   <div
                     key={p.id}
                     className="rounded-2xl border border-slate-200 bg-white/80 p-4 dark:border-slate-800 dark:bg-slate-900/70"
@@ -3496,6 +3725,12 @@ export const UnitWilayahHousingPage: React.FC<{
                   </div>
                 ))}
               </div>
+            ) : penghuniForUnit.length > 0 ? (
+              <EmptyState
+                icon={<Search />}
+                title="Penghuni tidak ditemukan"
+                description="Coba nama, jabatan, atau NIK yang lain."
+              />
             ) : (
               <EmptyState
                 icon={<Users />}
@@ -3780,7 +4015,10 @@ export const UnitWilayahHousingPage: React.FC<{
 
       <Modal
         open={Boolean(kelayakanModal)}
-        onClose={() => setKelayakanModal(null)}
+        onClose={() => {
+          if (photoUploadingUnit === null) setKelayakanModal(null);
+        }}
+        maxWidthClass="max-w-3xl"
         title={
           kelayakanModal
             ? `Periksa ${kelayakanModal.komponen}`
@@ -3868,6 +4106,107 @@ export const UnitWilayahHousingPage: React.FC<{
               />
             </div>
 
+            <div className="col-span-full rounded-2xl border border-slate-200 p-3 dark:border-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    Dokumentasi Foto per Unit
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Setiap unit komponen memiliki foto tersendiri. Foto akan diunggah ke Google Drive.
+                  </p>
+                </div>
+                <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {kelayakanPhotos.length} / {Math.max(0, Math.floor(Number(kelayakanModal.jumlah) || 0))} foto
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {Array.from(
+                  { length: Math.max(0, Math.floor(Number(kelayakanModal.jumlah) || 0)) },
+                  (_, index) => index + 1
+                ).map((unitIndex) => {
+                  const photo = kelayakanPhotos.find((item) => item.unit_index === unitIndex);
+                  const isUploading = photoUploadingUnit === unitIndex;
+
+                  return (
+                    <div
+                      key={unitIndex}
+                      className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/80 p-2 dark:border-slate-700 dark:bg-slate-950/40"
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {kelayakanModal.komponen} {unitIndex}
+                        </span>
+                        <span className={`text-[10px] font-semibold ${photo ? 'text-emerald-600' : 'text-slate-400'}`}>
+                          {photo ? 'Foto tersimpan' : 'Belum ada foto'}
+                        </span>
+                      </div>
+
+                      {photo ? (
+                        <a
+                          href={photo.foto_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700"
+                          title="Buka foto asli di Google Drive"
+                        >
+                          <img
+                            src={driveImagePreview(photo)}
+                            alt={`Foto ${photo.label}`}
+                            className="h-32 w-full object-cover"
+                            loading="lazy"
+                          />
+                        </a>
+                      ) : (
+                        <div className="flex h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 text-slate-400 dark:border-slate-700">
+                          <ImageIcon className="h-7 w-7" />
+                          <span className="text-[10px]">Foto belum tersedia</span>
+                        </div>
+                      )}
+
+                      {photo?.captured_at && (
+                        <div className="mt-2 text-[10px] text-slate-500">
+                          Diambil: {new Date(photo.captured_at).toLocaleString('id-ID')}
+                        </div>
+                      )}
+
+                      <input
+                        ref={(element) => {
+                          kelayakanPhotoInputRefs.current[unitIndex] = element;
+                        }}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          void handleKelayakanPhotoChange(unitIndex, file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+
+                      {canEditOperational && (
+                        <button
+                          type="button"
+                          disabled={photoUploadingUnit !== null}
+                          onClick={() => kelayakanPhotoInputRefs.current[unitIndex]?.click()}
+                          className="btn-ghost mt-2 w-full text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isUploading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Camera className="h-3.5 w-3.5" />
+                          )}
+                          {isUploading ? 'Mengunggah foto...' : photo ? 'Ambil Ulang Foto' : 'Ambil Foto Kamera'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="col-span-full">
               <div
                 className={`text-xs font-semibold ${
@@ -3905,15 +4244,17 @@ export const UnitWilayahHousingPage: React.FC<{
             <div className="col-span-full flex justify-end gap-2">
               <button
                 type="button"
+                disabled={photoUploadingUnit !== null}
                 onClick={() => setKelayakanModal(null)}
-                className="btn-ghost text-xs"
+                className="btn-ghost text-xs disabled:opacity-50"
               >
                 Batal
               </button>
 
               <button
                 type="submit"
-                className="btn-primary text-xs"
+                disabled={photoUploadingUnit !== null}
+                className="btn-primary text-xs disabled:opacity-50"
               >
                 Simpan
               </button>

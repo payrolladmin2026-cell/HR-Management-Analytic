@@ -80,7 +80,7 @@ export const PengaturanPage: React.FC = () => {
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isCloudMode || !session?.token) {
-      toast('Login ke Cloud Google Sheets terlebih dahulu untuk menyimpan akun server.', 'warning');
+      toast('Login ke Cloud terlebih dahulu untuk menyimpan akun server.', 'warning');
       return;
     }
     setSavingUser(true);
@@ -156,7 +156,7 @@ export const PengaturanPage: React.FC = () => {
             <div className="flex items-center gap-2.5">
               <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center"><Wifi className="w-5 h-5" /></div>
               <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Koneksi Cloud Google Sheets (Tanpa Bridge Key)</h2>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Koneksi Cloud (Tanpa Bridge Key)</h2>
                 <p className="text-xs text-slate-500">Cukup URL Web App Apps Script (/exec) — langsung jalan di GitHub & Vercel</p>
               </div>
             </div>
@@ -220,7 +220,7 @@ export const PengaturanPage: React.FC = () => {
           {isAdmin && (
             <div className="flex items-center justify-between text-xs">
               <span>Reset Cache ke Data Awal (22 Wilayah Awal)</span>
-              <button type="button" onClick={() => { if (window.confirm("Reset cache lokal? Data Google Sheets tidak akan dihapus. Jika Mode Lokal, data operasional lokal akan dikosongkan. Reset dibatalkan jika masih ada draf belum tersinkron.")) resetLocalSnapshot(); }} className="btn-ghost text-xs text-rose-500">
+              <button type="button" onClick={() => { if (window.confirm("Reset cache lokal? Data tidak akan dihapus. Jika Mode Lokal, data operasional lokal akan dikosongkan. Reset dibatalkan jika masih ada draf belum tersinkron.")) resetLocalSnapshot(); }} className="btn-ghost text-xs text-rose-500">
                 <RotateCcw className="w-3.5 h-3.5" /> Reset Lokal
               </button>
             </div>

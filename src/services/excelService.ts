@@ -181,7 +181,7 @@ export function downloadTemplateExcel() {
     ['5. Nama inventaris dan komponen harus cocok dengan master aplikasi. Qty dan bobot tetap mengikuti master Inventaris; kondisi Kelayakan dihitung dari jumlah tiga kondisi fisik.'],
     ['6. Jangan mengubah header pada baris pertama. NIK / ID Karyawan sebaiknya diformat sebagai teks.'],
     ['7. Import modul menampilkan pratinjau serta daftar kesalahan sebelum data dimasukkan ke antrean draf.'],
-    ['8. Template referensi ini tidak menghapus atau mengubah data Google Sheets.'],
+    ['8. Template referensi ini tidak menghapus atau mengubah data.'],
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(notes), 'Petunjuk');
   XLSX.writeFile(wb, 'Template_Referensi_HR_Housing_Analytic.xlsx');

@@ -117,7 +117,7 @@ export const ImportExportPage: React.FC = () => {
           </div>
           {parsed.kelayakanWarnings.length > 0 && <div className="flex flex-col gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs"><div className="flex items-center gap-1.5 font-bold"><AlertTriangle className="h-4 w-4 text-amber-500" /> Peringatan validasi</div>{parsed.kelayakanWarnings.map((w, i) => <div key={i}>• {w}</div>)}</div>}
           <ResponsiveTable data={parsed.summaries} columns={previewCols} keyExtractor={(r) => r.id} isTrialRow={(r) => r.is_trial} />
-          <StatusBadge variant="emerald" className="self-start">Data masuk ke draf terlebih dahulu; belum langsung menimpa Google Sheets.</StatusBadge>
+          <StatusBadge variant="emerald" className="self-start">Data masuk ke draf terlebih dahulu; belum langsung menimpa.</StatusBadge>
         </GlassCard>
       )}
     </div>

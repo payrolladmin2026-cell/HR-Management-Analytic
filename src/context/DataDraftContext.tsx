@@ -174,7 +174,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!res.ok || !res.data) {
       setCloudStatus('error');
       setBootstrapReady(false);
-      toast(res.error || 'Gagal menarik data terbaru dari Google Sheets.', 'error');
+      toast(res.error || 'Gagal menarik data terbaru.', 'error');
       return;
     }
 
@@ -213,7 +213,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setLastSyncedAt(new Date().toISOString());
     setBootstrapReady(true);
 
-    toast('Data berhasil diperbarui dari Google Sheets.', 'success');
+    toast('Data berhasil diperbarui', 'success');
   }, [isCloudMode, session?.token, toast]);
 
   useEffect(() => {
@@ -551,7 +551,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         message:
           failedCount === 0
-            ? `Sukses! ${successCount} perubahan berhasil disimpan ke Google Sheets.`
+            ? `Sukses! ${successCount} perubahan berhasil disimpan.`
             : `${successCount} berhasil, ${failedCount} gagal. Data gagal tetap tersimpan di Draf Lokal.`,
 
         details
@@ -731,7 +731,7 @@ export const DataDraftProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     if (isCloudMode && session?.token) {
       void refreshFromCloud();
-      toast('Cache lokal sedang dimuat ulang dari Google Sheets. Data server tidak dihapus.', 'info');
+      toast('Cache lokal sedang dimuat ulang. Data server tidak dihapus.', 'info');
       return;
     }
 
