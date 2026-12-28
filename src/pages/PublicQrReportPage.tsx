@@ -202,13 +202,13 @@ export const PublicQrReportPage: React.FC<{
         if (repairQty(line) > 0) return `Pengajuan pengadaan ${item.name} tidak boleh sekaligus mengisi kondisi perbaikan.`;
         groupedProcurement[line.item_id] = (groupedProcurement[line.item_id] || 0) + line.qty_pengadaan;
         if (groupedProcurement[line.item_id] > item.procurement_qty) {
-          return `${item.name}: pengadaan melebihi kekurangan standar (${item.procurement_qty} ${item.satuan || 'unit'}).`;
+          return `Jumlah pengadaan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
         }
       } else {
         if (line.qty_pengadaan > 0) return `Pengajuan perbaikan ${item.name} tidak boleh mengisi Qty Penambahan.`;
         groupedRepair[line.item_id] = (groupedRepair[line.item_id] || 0) + repairQty(line);
         if (groupedRepair[line.item_id] > item.available_qty) {
-          return `${item.name}: jumlah perbaikan melebihi unit berkondisi Baik yang tersedia (${item.available_qty} ${item.satuan || 'unit'}).`;
+          return `Jumlah perbaikan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
         }
       }
     }
@@ -308,7 +308,7 @@ export const PublicQrReportPage: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">{title}</h3>
-          <p className="text-[11px] text-slate-500">Data mengikuti standar dan kondisi aktual rumah ini.</p>
+          <p className="text-[11px] text-slate-500">Pilih item yang terdaftar pada rumah ini untuk dilaporkan.</p>
         </div>
         <button type="button" onClick={() => kind === 'INVENTARIS' ? setInventoryLines((prev) => [...prev, emptyLine()]) : setEligibilityLines((prev) => [...prev, emptyLine()])} className="btn-ghost !px-2.5 !py-1.5 text-xs shrink-0">
           <Plus className="w-3.5 h-3.5" /> Item
@@ -335,29 +335,23 @@ export const PublicQrReportPage: React.FC<{
               <div className="text-xs font-extrabold">{title} {index + 1}</div>
               {lines.length > 1 && <button type="button" onClick={() => removeLine(kind, line.key)} className="text-slate-400 hover:text-rose-500" aria-label="Hapus baris"><Trash2 className="w-4 h-4" /></button>}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div className="sm:col-span-2">
+            <div className="grid grid-cols-1 gap-2">
+              <div>
                 <label className="block text-[11px] font-semibold mb-1">Nama {kind === 'INVENTARIS' ? 'Inventaris' : 'Komponen Kelayakan'}</label>
                 <select className="input-glass" value={line.item_id} onChange={(e) => setLine(kind, line.key, {
                   item_id: e.target.value, qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0, qty_pengadaan: 0,
                   photoBase64: '', photoCaptureMethod: '', photoCapturedAt: '', keterangan: ''
                 })}>
                   <option value="">Pilih item dari sistem...</option>
-                  {items.map((option) => <option key={option.id} value={option.id} disabled={option.available_qty <= 0 && option.procurement_qty <= 0 && option.id !== line.item_id}>
-                    {option.name} · baik {option.available_qty}/{option.system_qty} · kekurangan {option.procurement_qty}
+                  {items.map((option) => <option key={option.id} value={option.id}>
+                    {option.name}
                   </option>)}
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold mb-1">Standar / Satuan</label>
-                <div className="input-glass flex items-center h-[42px] text-xs font-bold">{item ? `${item.system_qty} ${item.satuan || 'unit'}` : '-'}</div>
-              </div>
             </div>
-            {item && <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-500">
-              <div>Baik tersedia: <b className="text-emerald-600">{item.available_qty}/{item.system_qty}</b></div>
-              <div>Kekurangan standar: <b className="text-sky-600">{item.procurement_qty}</b></div>
-              <div>Masa Pakai: <b className="text-slate-700 dark:text-slate-300">{item.masa_pakai || '-'}</b></div>
-              <div>Spesifikasi: <b className="text-slate-700 dark:text-slate-300">{item.spesifikasi || item.satuan || '-'}</b></div>
+            {item && (item.masa_pakai || item.spesifikasi) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] text-slate-500">
+              {item.masa_pakai && <div>Masa Pakai: <b className="text-slate-700 dark:text-slate-300">{item.masa_pakai}</b></div>}
+              {item.spesifikasi && <div>Spesifikasi: <b className="text-slate-700 dark:text-slate-300">{item.spesifikasi}</b></div>}
             </div>}
             <div className="grid grid-cols-1 gap-2">
               <div>
@@ -380,13 +374,13 @@ export const PublicQrReportPage: React.FC<{
             </div>
             {line.action_type === 'PENGADAAN' ? (
               <div className="rounded-xl bg-sky-500/5 border border-sky-500/20 p-3">
-                <div className="text-[11px] font-semibold mb-1">Qty Penambahan</div>
+                <div className="text-[11px] font-semibold mb-1">Jumlah Penambahan</div>
                 <input type="number" min="0" max={remaining} step="1" className="input-glass" value={line.qty_pengadaan} onChange={(e) => updateProcurement(e.target.value)} disabled={!item || remaining <= 0} />
-                <p className="mt-1 text-[10px] text-slate-500">Maksimal penambahan: {remaining} {item?.satuan || 'unit'}. Stok master hanya bertambah setelah HROPS menyetujui.</p>
+                <p className="mt-1 text-[10px] text-slate-500">Jumlah penambahan akan divalidasi oleh sistem. Data master hanya diperbarui setelah HROPS menyetujui.</p>
               </div>
             ) : (
               <div>
-                <div className="text-[11px] font-semibold mb-1.5">Laporan Kondisi · Unit baik tersedia {remaining}</div>
+                <div className="text-[11px] font-semibold mb-1.5">Laporan Kondisi</div>
                 <div className="grid grid-cols-3 gap-2">
                   {([
                     ['qty_baik', 'Tetap Baik', 'text-emerald-600'],
@@ -399,7 +393,7 @@ export const PublicQrReportPage: React.FC<{
                     </div>
                   ))}
                 </div>
-                <p className="mt-1 text-[10px] text-slate-500">Jumlah laporan tidak boleh melebihi unit berkondisi Baik yang tersedia.</p>
+                <p className="mt-1 text-[10px] text-slate-500">Jumlah laporan divalidasi otomatis berdasarkan data rumah dan pengajuan aktif.</p>
               </div>
             )}
             <div className="rounded-xl border border-dashed border-emerald-500/40 p-3 flex flex-col gap-2">
