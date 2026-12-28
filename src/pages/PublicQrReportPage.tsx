@@ -59,8 +59,8 @@ export const PublicQrReportPage: React.FC<{
   const [reporterName, setReporterName] = useState('');
   const [reporterPosition, setReporterPosition] = useState('');
   const [selfie, setSelfie] = useState('');
-  const [inventoryLines, setInventoryLines] = useState<LineForm[]>([emptyLine()]);
-  const [eligibilityLines, setEligibilityLines] = useState<LineForm[]>([emptyLine()]);
+  const [inventoryLines, setInventoryLines] = useState<LineForm[]>([]);
+  const [eligibilityLines, setEligibilityLines] = useState<LineForm[]>([]);
   const [error, setError] = useState('');
   const [cameraError, setCameraError] = useState('');
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
@@ -167,8 +167,8 @@ export const PublicQrReportPage: React.FC<{
 
   const removeLine = (kind: ReportKind, key: string) => {
     if (cameraTarget?.type === 'LINE' && cameraTarget.key === key) stopCamera();
-    if (kind === 'INVENTARIS') setInventoryLines((previous) => previous.length > 1 ? previous.filter((line) => line.key !== key) : [emptyLine()]);
-    else setEligibilityLines((previous) => previous.length > 1 ? previous.filter((line) => line.key !== key) : [emptyLine()]);
+    if (kind === 'INVENTARIS') setInventoryLines((previous) => previous.filter((line) => line.key !== key));
+    else setEligibilityLines((previous) => previous.filter((line) => line.key !== key));
   };
 
   const remainingForLine = (kind: ReportKind, line: LineForm) => {
@@ -264,11 +264,6 @@ export const PublicQrReportPage: React.FC<{
     }
     const invPayload = toPayload('INVENTARIS', inventoryLines, inventory);
     const kelPayload = toPayload('KELAYAKAN', eligibilityLines, eligibility);
-    if (!invPayload.length && !kelPayload.length) {
-      setError('Isi minimal satu laporan Inventaris atau Kelayakan.');
-      return;
-    }
-
     setSubmitting(true);
     try {
       const response = await submitPublicQrTicketGas({
@@ -297,11 +292,10 @@ export const PublicQrReportPage: React.FC<{
     || eligibilityLines.some((line) => line.item_id && requestedQty(line) > 0);
   const stage2ValidationError = validateLines('INVENTARIS', inventoryLines, inventory)
     || validateLines('KELAYAKAN', eligibilityLines, eligibility);
-  const stage2ReadyMessage = !hasAnyReportedLine
-    ? 'Isi minimal satu laporan Inventaris atau Kelayakan.'
-    : stage2ValidationError || (!selfie || !reporterName.trim() || !reporterPosition.trim()
+  const stage2ReadyMessage = stage2ValidationError
+    || (!selfie || !reporterName.trim() || !reporterPosition.trim()
       ? 'Verifikasi Tahap 1 belum lengkap.'
-      : 'Lengkapi seluruh data sebelum mengajukan tiket.');
+      : 'Tambahkan minimal satu laporan. Inventaris saja, Kelayakan saja, atau keduanya boleh; salah satu bagian boleh dikosongkan.');
   const canSubmitTicket = hasAnyReportedLine && !stage2ValidationError
     && !!selfie && !!reporterName.trim() && !!reporterPosition.trim();
 
@@ -312,8 +306,8 @@ export const PublicQrReportPage: React.FC<{
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">{title}</h3>
           <p className="text-[11px] text-slate-500">Pilih item yang terdaftar pada rumah ini untuk dilaporkan.</p>
         </div>
-        <button type="button" onClick={() => kind === 'INVENTARIS' ? setInventoryLines((prev) => [...prev, emptyLine()]) : setEligibilityLines((prev) => [...prev, emptyLine()])} className="btn-ghost !px-2.5 !py-1.5 text-xs shrink-0">
-          <Plus className="w-3.5 h-3.5" /> Item
+        <button type="button" aria-label={`Tambah ${title}`} title={`Tambah ${title}`} onClick={() => kind === 'INVENTARIS' ? setInventoryLines((prev) => [...prev, emptyLine()]) : setEligibilityLines((prev) => [...prev, emptyLine()])} className="btn-ghost !h-9 !w-9 !p-0 flex items-center justify-center shrink-0 rounded-full">
+          <Plus className="w-5 h-5" />
         </button>
       </div>
       {lines.map((line, index) => {
@@ -448,6 +442,7 @@ export const PublicQrReportPage: React.FC<{
           </div>
         );
       })}
+      {lines.length === 0 && <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3 text-xs text-slate-500">Belum ada laporan {title.toLowerCase()}. Tekan tombol + jika ingin menambahkan laporan.</div>}
       {items.length === 0 && <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3 text-xs text-slate-500">Belum ada data {title.toLowerCase()} yang terdaftar untuk rumah ini.</div>}
     </section>
   );
@@ -497,7 +492,7 @@ export const PublicQrReportPage: React.FC<{
                   {renderReportLines('KELAYAKAN', 'Kelayakan', eligibility, eligibilityLines)}
                   {(error || !canSubmitTicket) && <div className="rounded-xl bg-rose-500/10 p-3 text-xs font-semibold text-rose-500">{error || stage2ReadyMessage}</div>}
                   <div className="flex flex-col-reverse sm:flex-row gap-2"><button type="button" className="btn-ghost flex-1" onClick={() => { setError(''); stopCamera(); setStep(1); }}><ChevronLeft className="w-4 h-4" /> Kembali ke Tahap 1</button><button type="submit" disabled={submitting || !canSubmitTicket} className="btn-primary flex-1 py-3 disabled:cursor-not-allowed disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}{submitting ? 'Mengirim Tiket...' : 'AJUKAN TIKET QR'}</button></div>
-                  <p className="text-[10px] text-slate-500">Tombol Submit aktif setelah minimal satu laporan terisi, keterangan lengkap, dan seluruh item yang dilaporkan sudah memiliki foto hasil kamera langsung. Foto galeri/file tidak tersedia.</p>
+                  <p className="text-[10px] text-slate-500">Anda tidak wajib mengisi Inventaris dan Kelayakan sekaligus. Cukup laporkan Inventaris saja atau Kelayakan saja; boleh juga mengisi keduanya. Tambahkan minimal satu item laporan secara keseluruhan. Setiap item yang dilaporkan wajib memiliki keterangan serta foto hasil kamera langsung sebelum Submit.</p>
                 </form>
               )}
             </>
