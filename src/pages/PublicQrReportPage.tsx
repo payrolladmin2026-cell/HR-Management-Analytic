@@ -14,15 +14,16 @@ import { UnitRecord } from '../types/housing';
 
 type ReportKind = 'INVENTARIS' | 'KELAYAKAN';
 type ConditionKey = 'qty_baik' | 'qty_rusak_ringan' | 'qty_rusak_berat';
+type NumericInput = number | '';
 type CameraTarget = { type: 'SELFIE' } | { type: 'LINE'; kind: ReportKind; key: string };
 type LineForm = {
   key: string;
   item_id: string;
   action_type: PublicQrActionType;
-  qty_pengadaan: number;
-  qty_baik: number;
-  qty_rusak_ringan: number;
-  qty_rusak_berat: number;
+  qty_pengadaan: NumericInput;
+  qty_baik: NumericInput;
+  qty_rusak_ringan: NumericInput;
+  qty_rusak_berat: NumericInput;
   prioritas: 'Rendah' | 'Sedang' | 'Tinggi';
   keterangan: string;
   photoBase64: string;
@@ -33,14 +34,15 @@ type LineForm = {
 
 const emptyLine = (): LineForm => ({
   key: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  item_id: '', action_type: 'PERBAIKAN', qty_pengadaan: 0,
-  qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0,
+  item_id: '', action_type: 'PERBAIKAN', qty_pengadaan: '',
+  qty_baik: '', qty_rusak_ringan: '', qty_rusak_berat: '',
   prioritas: 'Sedang', keterangan: '', photoBase64: '', photoMimeType: 'image/jpeg',
   photoCaptureMethod: '', photoCapturedAt: '',
 });
 
-const repairQty = (line: LineForm) => line.qty_baik + line.qty_rusak_ringan + line.qty_rusak_berat;
-const requestedQty = (line: LineForm) => line.action_type === 'PENGADAAN' ? line.qty_pengadaan : repairQty(line);
+const numericValue = (value: NumericInput): number => value === '' ? 0 : value;
+const repairQty = (line: LineForm) => numericValue(line.qty_baik) + numericValue(line.qty_rusak_ringan) + numericValue(line.qty_rusak_berat);
+const requestedQty = (line: LineForm) => line.action_type === 'PENGADAAN' ? numericValue(line.qty_pengadaan) : repairQty(line);
 
 export const PublicQrReportPage: React.FC<{
   qrCode: string;
@@ -175,7 +177,7 @@ export const PublicQrReportPage: React.FC<{
     const lines = kind === 'INVENTARIS' ? inventoryLines : eligibilityLines;
     if (line.action_type === 'PENGADAAN') {
       const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PENGADAAN')
-        .reduce((sum, other) => sum + other.qty_pengadaan, 0);
+        .reduce((sum, other) => sum + numericValue(other.qty_pengadaan), 0);
       return Math.max(0, item.procurement_qty - otherAllocated);
     }
     const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PERBAIKAN')
@@ -200,12 +202,12 @@ export const PublicQrReportPage: React.FC<{
       if (!line.photoBase64.startsWith('data:image/')) return `Foto ${item.name} tidak valid. Ambil ulang melalui kamera.`;
       if (line.action_type === 'PENGADAAN') {
         if (repairQty(line) > 0) return `Pengajuan pengadaan ${item.name} tidak boleh sekaligus mengisi kondisi perbaikan.`;
-        groupedProcurement[line.item_id] = (groupedProcurement[line.item_id] || 0) + line.qty_pengadaan;
+        groupedProcurement[line.item_id] = (groupedProcurement[line.item_id] || 0) + numericValue(line.qty_pengadaan);
         if (groupedProcurement[line.item_id] > item.procurement_qty) {
           return `Jumlah pengadaan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
         }
       } else {
-        if (line.qty_pengadaan > 0) return `Pengajuan perbaikan ${item.name} tidak boleh mengisi Qty Penambahan.`;
+        if (numericValue(line.qty_pengadaan) > 0) return `Pengajuan perbaikan ${item.name} tidak boleh mengisi Qty Penambahan.`;
         groupedRepair[line.item_id] = (groupedRepair[line.item_id] || 0) + repairQty(line);
         if (groupedRepair[line.item_id] > item.available_qty) {
           return `Jumlah perbaikan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
@@ -222,10 +224,10 @@ export const PublicQrReportPage: React.FC<{
       item_name: itemMap.get(line.item_id)?.name || '',
       item_kind: kind,
       action_type: line.action_type,
-      qty_pengadaan: line.action_type === 'PENGADAAN' ? line.qty_pengadaan : 0,
-      qty_baik: line.action_type === 'PERBAIKAN' ? line.qty_baik : 0,
-      qty_rusak_ringan: line.action_type === 'PERBAIKAN' ? line.qty_rusak_ringan : 0,
-      qty_rusak_berat: line.action_type === 'PERBAIKAN' ? line.qty_rusak_berat : 0,
+      qty_pengadaan: line.action_type === 'PENGADAAN' ? numericValue(line.qty_pengadaan) : 0,
+      qty_baik: line.action_type === 'PERBAIKAN' ? numericValue(line.qty_baik) : 0,
+      qty_rusak_ringan: line.action_type === 'PERBAIKAN' ? numericValue(line.qty_rusak_ringan) : 0,
+      qty_rusak_berat: line.action_type === 'PERBAIKAN' ? numericValue(line.qty_rusak_berat) : 0,
       prioritas: line.prioritas,
       keterangan: line.keterangan.trim(),
       photoBase64: line.photoBase64,
@@ -320,13 +322,26 @@ export const PublicQrReportPage: React.FC<{
         const total = requestedQty(line);
         const isLineCameraOpen = cameraTarget?.type === 'LINE' && cameraTarget.kind === kind && cameraTarget.key === line.key;
         const updateCount = (field: ConditionKey, raw: string) => {
-          const numeric = Math.max(0, Math.floor(Number(raw) || 0));
-          const current = repairQty(line) - line[field];
+          // Kosongkan nilai saat pengguna menghapus angka; nanti dikonversi menjadi 0 ketika payload dibuat.
+          if (raw === '') {
+            setLine(kind, line.key, { [field]: '' });
+            return;
+          }
+          const parsed = Number.parseInt(raw, 10);
+          if (!Number.isFinite(parsed)) return;
+          const numeric = Math.max(0, parsed);
+          const current = repairQty(line) - numericValue(line[field]);
           const next = Math.min(numeric, Math.max(0, remaining - current));
           setLine(kind, line.key, { [field]: next });
         };
         const updateProcurement = (raw: string) => {
-          const numeric = Math.max(0, Math.floor(Number(raw) || 0));
+          if (raw === '') {
+            setLine(kind, line.key, { qty_pengadaan: '' });
+            return;
+          }
+          const parsed = Number.parseInt(raw, 10);
+          if (!Number.isFinite(parsed)) return;
+          const numeric = Math.max(0, parsed);
           setLine(kind, line.key, { qty_pengadaan: Math.min(numeric, remaining) });
         };
         return (
@@ -339,7 +354,7 @@ export const PublicQrReportPage: React.FC<{
               <div>
                 <label className="block text-[11px] font-semibold mb-1">Nama {kind === 'INVENTARIS' ? 'Inventaris' : 'Komponen Kelayakan'}</label>
                 <select className="input-glass" value={line.item_id} onChange={(e) => setLine(kind, line.key, {
-                  item_id: e.target.value, qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0, qty_pengadaan: 0,
+                  item_id: e.target.value, qty_baik: '', qty_rusak_ringan: '', qty_rusak_berat: '', qty_pengadaan: '',
                   photoBase64: '', photoCaptureMethod: '', photoCapturedAt: '', keterangan: ''
                 })}>
                   <option value="">Pilih item dari sistem...</option>
@@ -361,8 +376,8 @@ export const PublicQrReportPage: React.FC<{
               <div>
                 <label className="block text-[11px] font-semibold mb-1">Jenis Pengajuan</label>
                 <select className="input-glass" value={line.action_type} onChange={(e) => setLine(kind, line.key, {
-                  action_type: e.target.value as PublicQrActionType, qty_pengadaan: 0,
-                  qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0,
+                  action_type: e.target.value as PublicQrActionType, qty_pengadaan: '',
+                  qty_baik: '', qty_rusak_ringan: '', qty_rusak_berat: '',
                   photoBase64: '', photoCaptureMethod: '', photoCapturedAt: ''
                 })}>
                   <option value="PERBAIKAN">Perbaikan</option>
@@ -373,7 +388,7 @@ export const PublicQrReportPage: React.FC<{
             {line.action_type === 'PENGADAAN' ? (
               <div className="rounded-xl bg-sky-500/5 border border-sky-500/20 p-3">
                 <div className="text-[11px] font-semibold mb-1">Jumlah Penambahan</div>
-                <input type="number" min="0" max={remaining} step="1" className="input-glass" value={line.qty_pengadaan} onChange={(e) => updateProcurement(e.target.value)} disabled={!item || remaining <= 0} />
+                <input type="number" min="0" max={remaining} step="1" className="input-glass" value={line.qty_pengadaan === '' ? '' : String(line.qty_pengadaan)} onChange={(e) => updateProcurement(e.target.value)} disabled={!item || remaining <= 0} />
                 <p className="mt-1 text-[10px] text-slate-500">Jumlah penambahan akan divalidasi oleh sistem. Data master hanya diperbarui setelah HROPS menyetujui.</p>
               </div>
             ) : (
@@ -387,7 +402,7 @@ export const PublicQrReportPage: React.FC<{
                   ] as Array<[ConditionKey, string, string]>).map(([field, label, color]) => (
                     <div key={field}>
                       <label className={`block text-[10px] font-bold mb-1 ${color}`}>{label}</label>
-                      <input type="number" min="0" max={remaining} step="1" className="input-glass !px-2" value={line[field]} onChange={(e) => updateCount(field, e.target.value)} disabled={!item || remaining <= 0} />
+                      <input type="number" min="0" max={remaining} step="1" className="input-glass !px-2" value={line[field] === '' ? '' : String(line[field])} onChange={(e) => updateCount(field, e.target.value)} disabled={!item || remaining <= 0} />
                     </div>
                   ))}
                 </div>
