@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, Camera, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList,
-  Home, Image as ImageIcon, Loader2, Plus, Send, ShieldCheck, Trash2
+  Home, Loader2, Plus, Send, ShieldCheck, Trash2, RefreshCw
 } from 'lucide-react';
 import {
   fetchPublicQrDataGas,
+  PublicQrActionType,
   PublicQrMasterItem,
   PublicQrReportLinePayload,
   submitPublicQrTicketGas,
@@ -13,9 +14,12 @@ import { UnitRecord } from '../types/housing';
 
 type ReportKind = 'INVENTARIS' | 'KELAYAKAN';
 type ConditionKey = 'qty_baik' | 'qty_rusak_ringan' | 'qty_rusak_berat';
+type CameraTarget = { type: 'SELFIE' } | { type: 'LINE'; kind: ReportKind; key: string };
 type LineForm = {
   key: string;
   item_id: string;
+  action_type: PublicQrActionType;
+  qty_pengadaan: number;
   qty_baik: number;
   qty_rusak_ringan: number;
   qty_rusak_berat: number;
@@ -23,16 +27,20 @@ type LineForm = {
   keterangan: string;
   photoBase64: string;
   photoMimeType: string;
+  photoCaptureMethod: 'CAMERA' | '';
+  photoCapturedAt: string;
 };
 
 const emptyLine = (): LineForm => ({
   key: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  item_id: '', qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0,
+  item_id: '', action_type: 'PERBAIKAN', qty_pengadaan: 0,
+  qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0,
   prioritas: 'Sedang', keterangan: '', photoBase64: '', photoMimeType: 'image/jpeg',
+  photoCaptureMethod: '', photoCapturedAt: '',
 });
 
-const lineQty = (line: LineForm) => line.qty_baik + line.qty_rusak_ringan + line.qty_rusak_berat;
-const humanStatus = (status: string) => status === 'PENDING_KTU' ? 'Menunggu KTU' : status;
+const repairQty = (line: LineForm) => line.qty_baik + line.qty_rusak_ringan + line.qty_rusak_berat;
+const requestedQty = (line: LineForm) => line.action_type === 'PENGADAAN' ? line.qty_pengadaan : repairQty(line);
 
 export const PublicQrReportPage: React.FC<{
   qrCode: string;
@@ -53,7 +61,7 @@ export const PublicQrReportPage: React.FC<{
   const [eligibilityLines, setEligibilityLines] = useState<LineForm[]>([emptyLine()]);
   const [error, setError] = useState('');
   const [cameraError, setCameraError] = useState('');
-  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const inventoryById = useMemo(() => new Map(inventory.map((item) => [item.id, item])), [inventory]);
@@ -63,12 +71,13 @@ export const PublicQrReportPage: React.FC<{
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraOpen(false);
+    setCameraTarget(null);
   }, []);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setError('');
     fetchPublicQrDataGas(qrCode).then((response) => {
       if (!active) return;
       if (response.ok && response.unit) {
@@ -88,65 +97,15 @@ export const PublicQrReportPage: React.FC<{
     return () => { active = false; };
   }, [qrCode]);
 
+  useEffect(() => {
+    if (!cameraTarget || !streamRef.current || !videoRef.current) return;
+    videoRef.current.srcObject = streamRef.current;
+    void videoRef.current.play().catch(() => setCameraError('Kamera tidak dapat memulai pratinjau.'));
+  }, [cameraTarget]);
+
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
-
-  const startCamera = async () => {
-    setCameraError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Kamera tidak tersedia. Buka portal melalui HTTPS atau localhost yang aman, lalu izinkan akses kamera.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      streamRef.current = stream;
-      setCameraOpen(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play().catch(() => undefined);
-        }
-      }, 60);
-    } catch (reason) {
-      setCameraError(reason instanceof Error ? `Tidak dapat membuka kamera: ${reason.message}` : 'Tidak dapat membuka kamera. Periksa izin browser.');
-    }
-  };
-
-  const captureSelfie = () => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      setCameraError('Kamera belum siap. Coba kembali.');
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 1280 / video.videoWidth);
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    const context = canvas.getContext('2d');
-    if (!context) {
-      setCameraError('Tidak dapat memproses foto kamera.');
-      return;
-    }
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    setSelfie(canvas.toDataURL('image/jpeg', 0.84));
-    stopCamera();
-  };
-
-  const readAttachment = (file: File, callback: (base64: string, mime: string) => void) => {
-    if (!file.type.startsWith('image/')) {
-      setError('Lampiran harus berupa file gambar.');
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      setError('Ukuran foto maksimal 8 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => callback(String(reader.result || ''), file.type || 'image/jpeg');
-    reader.onerror = () => setError('Foto tidak dapat dibaca. Coba pilih kembali.');
-    reader.readAsDataURL(file);
-  };
 
   const setLine = (kind: ReportKind, key: string, patch: Partial<LineForm>) => {
     const updater = (previous: LineForm[]) => previous.map((line) => line.key === key ? { ...line, ...patch } : line);
@@ -154,7 +113,58 @@ export const PublicQrReportPage: React.FC<{
     else setEligibilityLines(updater);
   };
 
+  const startCamera = async (target: CameraTarget) => {
+    setCameraError('');
+    setError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Kamera tidak tersedia. Buka portal melalui HTTPS atau localhost yang aman, lalu izinkan akses kamera.');
+      return;
+    }
+    stopCamera();
+    try {
+      const facingMode = target.type === 'SELFIE' ? 'user' : 'environment';
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 } }, audio: false });
+      streamRef.current = stream;
+      setCameraTarget(target);
+    } catch (reason) {
+      setCameraError(reason instanceof Error ? `Tidak dapat membuka kamera: ${reason.message}` : 'Tidak dapat membuka kamera. Periksa izin browser.');
+    }
+  };
+
+  const captureCurrentCamera = () => {
+    const video = videoRef.current;
+    const target = cameraTarget;
+    if (!target) return;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError('Kamera belum siap. Coba kembali.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1280 / video.videoWidth);
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) {
+      setCameraError('Tidak dapat memproses foto kamera.');
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL('image/jpeg', 0.8);
+    if (target.type === 'SELFIE') {
+      setSelfie(photo);
+    } else {
+      setLine(target.kind, target.key, {
+        photoBase64: photo,
+        photoMimeType: 'image/jpeg',
+        photoCaptureMethod: 'CAMERA',
+        photoCapturedAt: new Date().toISOString(),
+      });
+    }
+    stopCamera();
+  };
+
   const removeLine = (kind: ReportKind, key: string) => {
+    if (cameraTarget?.type === 'LINE' && cameraTarget.key === key) stopCamera();
     if (kind === 'INVENTARIS') setInventoryLines((previous) => previous.length > 1 ? previous.filter((line) => line.key !== key) : [emptyLine()]);
     else setEligibilityLines((previous) => previous.length > 1 ? previous.filter((line) => line.key !== key) : [emptyLine()]);
   };
@@ -163,41 +173,65 @@ export const PublicQrReportPage: React.FC<{
     const item = (kind === 'INVENTARIS' ? inventoryById : eligibilityById).get(line.item_id);
     if (!item) return 0;
     const lines = kind === 'INVENTARIS' ? inventoryLines : eligibilityLines;
-    const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id).reduce((sum, other) => sum + lineQty(other), 0);
+    if (line.action_type === 'PENGADAAN') {
+      const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PENGADAAN')
+        .reduce((sum, other) => sum + other.qty_pengadaan, 0);
+      return Math.max(0, item.procurement_qty - otherAllocated);
+    }
+    const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PERBAIKAN')
+      .reduce((sum, other) => sum + repairQty(other), 0);
     return Math.max(0, item.available_qty - otherAllocated);
   };
 
   const validateLines = (kind: ReportKind, lines: LineForm[], items: PublicQrMasterItem[]) => {
     const byId = new Map(items.map((item) => [item.id, item]));
-    const grouped: Record<string, number> = {};
+    const groupedRepair: Record<string, number> = {};
+    const groupedProcurement: Record<string, number> = {};
     for (const line of lines) {
-      const count = lineQty(line);
+      const count = requestedQty(line);
       if (!line.item_id && count > 0) return `Pilih nama item ${kind.toLowerCase()} terlebih dahulu.`;
       if (!line.item_id || count === 0) continue;
       const item = byId.get(line.item_id);
       if (!item) return 'Item laporan tidak ditemukan pada data sistem.';
-      grouped[line.item_id] = (grouped[line.item_id] || 0) + count;
-      if (grouped[line.item_id] > item.available_qty) {
-        return `${item.name}: jumlah yang dilaporkan melebihi sisa ${item.available_qty} ${item.satuan || 'unit'}.`;
+      if (!line.keterangan.trim()) return `Keterangan untuk ${item.name} wajib diisi.`;
+      if (!line.photoBase64 || line.photoCaptureMethod !== 'CAMERA' || !line.photoCapturedAt) {
+        return `Foto kamera untuk ${item.name} wajib diambil sebelum tiket dapat diajukan.`;
       }
-      if (count > 0 && !line.keterangan.trim()) return `Keterangan untuk ${item.name} wajib diisi.`;
+      if (!line.photoBase64.startsWith('data:image/')) return `Foto ${item.name} tidak valid. Ambil ulang melalui kamera.`;
+      if (line.action_type === 'PENGADAAN') {
+        if (repairQty(line) > 0) return `Pengajuan pengadaan ${item.name} tidak boleh sekaligus mengisi kondisi perbaikan.`;
+        groupedProcurement[line.item_id] = (groupedProcurement[line.item_id] || 0) + line.qty_pengadaan;
+        if (groupedProcurement[line.item_id] > item.procurement_qty) {
+          return `${item.name}: pengadaan melebihi kekurangan standar (${item.procurement_qty} ${item.satuan || 'unit'}).`;
+        }
+      } else {
+        if (line.qty_pengadaan > 0) return `Pengajuan perbaikan ${item.name} tidak boleh mengisi Qty Penambahan.`;
+        groupedRepair[line.item_id] = (groupedRepair[line.item_id] || 0) + repairQty(line);
+        if (groupedRepair[line.item_id] > item.available_qty) {
+          return `${item.name}: jumlah perbaikan melebihi unit berkondisi Baik yang tersedia (${item.available_qty} ${item.satuan || 'unit'}).`;
+        }
+      }
     }
     return '';
   };
 
   const toPayload = (kind: ReportKind, lines: LineForm[], items: PublicQrMasterItem[]): PublicQrReportLinePayload[] => {
     const itemMap = new Map(items.map((item) => [item.id, item]));
-    return lines.filter((line) => line.item_id && lineQty(line) > 0).map((line) => ({
+    return lines.filter((line) => line.item_id && requestedQty(line) > 0).map((line) => ({
       item_id: line.item_id,
       item_name: itemMap.get(line.item_id)?.name || '',
       item_kind: kind,
-      qty_baik: line.qty_baik,
-      qty_rusak_ringan: line.qty_rusak_ringan,
-      qty_rusak_berat: line.qty_rusak_berat,
+      action_type: line.action_type,
+      qty_pengadaan: line.action_type === 'PENGADAAN' ? line.qty_pengadaan : 0,
+      qty_baik: line.action_type === 'PERBAIKAN' ? line.qty_baik : 0,
+      qty_rusak_ringan: line.action_type === 'PERBAIKAN' ? line.qty_rusak_ringan : 0,
+      qty_rusak_berat: line.action_type === 'PERBAIKAN' ? line.qty_rusak_berat : 0,
       prioritas: line.prioritas,
       keterangan: line.keterangan.trim(),
-      photoBase64: line.photoBase64 || undefined,
+      photoBase64: line.photoBase64,
       photoMimeType: line.photoMimeType || 'image/jpeg',
+      photoCaptureMethod: 'CAMERA',
+      photoCapturedAt: line.photoCapturedAt,
     }));
   };
 
@@ -215,6 +249,11 @@ export const PublicQrReportPage: React.FC<{
     event.preventDefault();
     setError('');
     if (!unit) return;
+    if (!selfie || !reporterName.trim() || !reporterPosition.trim()) {
+      setError('Lengkapi verifikasi penghuni dan selfie kamera pada Tahap 1.');
+      setStep(1);
+      return;
+    }
     const invError = validateLines('INVENTARIS', inventoryLines, inventory);
     const kelError = validateLines('KELAYAKAN', eligibilityLines, eligibility);
     if (invError || kelError) {
@@ -252,12 +291,24 @@ export const PublicQrReportPage: React.FC<{
     }
   };
 
+  const hasAnyReportedLine = inventoryLines.some((line) => line.item_id && requestedQty(line) > 0)
+    || eligibilityLines.some((line) => line.item_id && requestedQty(line) > 0);
+  const stage2ValidationError = validateLines('INVENTARIS', inventoryLines, inventory)
+    || validateLines('KELAYAKAN', eligibilityLines, eligibility);
+  const stage2ReadyMessage = !hasAnyReportedLine
+    ? 'Isi minimal satu laporan Inventaris atau Kelayakan.'
+    : stage2ValidationError || (!selfie || !reporterName.trim() || !reporterPosition.trim()
+      ? 'Verifikasi Tahap 1 belum lengkap.'
+      : 'Lengkapi seluruh data sebelum mengajukan tiket.');
+  const canSubmitTicket = hasAnyReportedLine && !stage2ValidationError
+    && !!selfie && !!reporterName.trim() && !!reporterPosition.trim();
+
   const renderReportLines = (kind: ReportKind, title: string, items: PublicQrMasterItem[], lines: LineForm[]) => (
     <section className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 sm:p-4 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">{title}</h3>
-          <p className="text-[11px] text-slate-500">Item dan jumlah standar diambil dari database rumah.</p>
+          <p className="text-[11px] text-slate-500">Data mengikuti standar dan kondisi aktual rumah ini.</p>
         </div>
         <button type="button" onClick={() => kind === 'INVENTARIS' ? setInventoryLines((prev) => [...prev, emptyLine()]) : setEligibilityLines((prev) => [...prev, emptyLine()])} className="btn-ghost !px-2.5 !py-1.5 text-xs shrink-0">
           <Plus className="w-3.5 h-3.5" /> Item
@@ -266,12 +317,17 @@ export const PublicQrReportPage: React.FC<{
       {lines.map((line, index) => {
         const item = (kind === 'INVENTARIS' ? inventoryById : eligibilityById).get(line.item_id);
         const remaining = remainingForLine(kind, line);
-        const total = lineQty(line);
+        const total = requestedQty(line);
+        const isLineCameraOpen = cameraTarget?.type === 'LINE' && cameraTarget.kind === kind && cameraTarget.key === line.key;
         const updateCount = (field: ConditionKey, raw: string) => {
           const numeric = Math.max(0, Math.floor(Number(raw) || 0));
-          const current = lineQty(line) - line[field];
+          const current = repairQty(line) - line[field];
           const next = Math.min(numeric, Math.max(0, remaining - current));
-          setLine(kind, line.key, { [field]: next } as Partial<LineForm>);
+          setLine(kind, line.key, { [field]: next });
+        };
+        const updateProcurement = (raw: string) => {
+          const numeric = Math.max(0, Math.floor(Number(raw) || 0));
+          setLine(kind, line.key, { qty_pengadaan: Math.min(numeric, remaining) });
         };
         return (
           <div key={line.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-900/50 flex flex-col gap-3">
@@ -282,36 +338,28 @@ export const PublicQrReportPage: React.FC<{
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="sm:col-span-2">
                 <label className="block text-[11px] font-semibold mb-1">Nama {kind === 'INVENTARIS' ? 'Inventaris' : 'Komponen Kelayakan'}</label>
-                <select className="input-glass" value={line.item_id} onChange={(e) => setLine(kind, line.key, { item_id: e.target.value, qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0 })}>
+                <select className="input-glass" value={line.item_id} onChange={(e) => setLine(kind, line.key, {
+                  item_id: e.target.value, qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0, qty_pengadaan: 0,
+                  photoBase64: '', photoCaptureMethod: '', photoCapturedAt: '', keterangan: ''
+                })}>
                   <option value="">Pilih item dari sistem...</option>
-                  {items.map((option) => <option key={option.id} value={option.id} disabled={option.available_qty <= 0 && option.id !== line.item_id}>{option.name} · sisa {option.available_qty}/{option.system_qty}</option>)}
+                  {items.map((option) => <option key={option.id} value={option.id} disabled={option.available_qty <= 0 && option.procurement_qty <= 0 && option.id !== line.item_id}>
+                    {option.name} · baik {option.available_qty}/{option.system_qty} · kekurangan {option.procurement_qty}
+                  </option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold mb-1">Qty Sistem / Sisa</label>
-                <div className="input-glass flex items-center h-[42px] text-xs font-bold">{item ? `${item.system_qty} / ${remaining}` : '-'}</div>
+                <label className="block text-[11px] font-semibold mb-1">Standar / Satuan</label>
+                <div className="input-glass flex items-center h-[42px] text-xs font-bold">{item ? `${item.system_qty} ${item.satuan || 'unit'}` : '-'}</div>
               </div>
             </div>
             {item && <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-500">
+              <div>Baik tersedia: <b className="text-emerald-600">{item.available_qty}/{item.system_qty}</b></div>
+              <div>Kekurangan standar: <b className="text-sky-600">{item.procurement_qty}</b></div>
               <div>Masa Pakai: <b className="text-slate-700 dark:text-slate-300">{item.masa_pakai || '-'}</b></div>
               <div>Spesifikasi: <b className="text-slate-700 dark:text-slate-300">{item.spesifikasi || item.satuan || '-'}</b></div>
             </div>}
-            <div>
-              <div className="text-[11px] font-semibold mb-1.5">Laporan Kondisi · Total dilaporkan {total}/{remaining}</div>
-              <div className="grid grid-cols-3 gap-2">
-                {([
-                  ['qty_baik', 'Baik', 'text-emerald-600'],
-                  ['qty_rusak_ringan', 'Rusak Ringan', 'text-amber-600'],
-                  ['qty_rusak_berat', 'Rusak Berat', 'text-rose-600'],
-                ] as Array<[ConditionKey, string, string]>).map(([field, label, color]) => (
-                  <div key={field}>
-                    <label className={`block text-[10px] font-bold mb-1 ${color}`}>{label}</label>
-                    <input type="number" min="0" max={remaining} step="1" className="input-glass !px-2" value={line[field]} onChange={(e) => updateCount(field, e.target.value)} disabled={!item || remaining <= 0} />
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <div>
                 <label className="block text-[11px] font-semibold mb-1">Prioritas</label>
                 <select className="input-glass" value={line.prioritas} onChange={(e) => setLine(kind, line.key, { prioritas: e.target.value as LineForm['prioritas'] })}>
@@ -319,14 +367,73 @@ export const PublicQrReportPage: React.FC<{
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold mb-1">Foto Lampiran (opsional)</label>
-                <label className="input-glass flex items-center gap-2 cursor-pointer text-xs"><ImageIcon className="w-4 h-4 text-emerald-500" />{line.photoBase64 ? 'Foto terlampir' : 'Pilih foto'}<input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) readAttachment(file, (base64, mime) => setLine(kind, line.key, { photoBase64: base64, photoMimeType: mime })); e.currentTarget.value = ''; }} /></label>
+                <label className="block text-[11px] font-semibold mb-1">Jenis Pengajuan</label>
+                <select className="input-glass" value={line.action_type} onChange={(e) => setLine(kind, line.key, {
+                  action_type: e.target.value as PublicQrActionType, qty_pengadaan: 0,
+                  qty_baik: 0, qty_rusak_ringan: 0, qty_rusak_berat: 0,
+                  photoBase64: '', photoCaptureMethod: '', photoCapturedAt: ''
+                })}>
+                  <option value="PERBAIKAN">Perbaikan</option>
+                  <option value="PENGADAAN">Pengadaan</option>
+                </select>
               </div>
             </div>
-            {line.photoBase64 && <img src={line.photoBase64} alt="Pratinjau lampiran" className="rounded-xl max-h-36 w-full object-cover" />}
+            {line.action_type === 'PENGADAAN' ? (
+              <div className="rounded-xl bg-sky-500/5 border border-sky-500/20 p-3">
+                <div className="text-[11px] font-semibold mb-1">Qty Penambahan</div>
+                <input type="number" min="0" max={remaining} step="1" className="input-glass" value={line.qty_pengadaan} onChange={(e) => updateProcurement(e.target.value)} disabled={!item || remaining <= 0} />
+                <p className="mt-1 text-[10px] text-slate-500">Maksimal penambahan: {remaining} {item?.satuan || 'unit'}. Stok master hanya bertambah setelah HROPS menyetujui.</p>
+              </div>
+            ) : (
+              <div>
+                <div className="text-[11px] font-semibold mb-1.5">Laporan Kondisi · Unit baik tersedia {remaining}</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    ['qty_baik', 'Tetap Baik', 'text-emerald-600'],
+                    ['qty_rusak_ringan', 'Rusak Ringan', 'text-amber-600'],
+                    ['qty_rusak_berat', 'Rusak Berat', 'text-rose-600'],
+                  ] as Array<[ConditionKey, string, string]>).map(([field, label, color]) => (
+                    <div key={field}>
+                      <label className={`block text-[10px] font-bold mb-1 ${color}`}>{label}</label>
+                      <input type="number" min="0" max={remaining} step="1" className="input-glass !px-2" value={line[field]} onChange={(e) => updateCount(field, e.target.value)} disabled={!item || remaining <= 0} />
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-1 text-[10px] text-slate-500">Jumlah laporan tidak boleh melebihi unit berkondisi Baik yang tersedia.</p>
+              </div>
+            )}
+            <div className="rounded-xl border border-dashed border-emerald-500/40 p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold">Foto Lampiran <span className="text-rose-500">* WAJIB KAMERA</span></div>
+                {line.photoBase64 && <span className="text-[10px] font-bold text-emerald-600">Foto tersedia</span>}
+              </div>
+              {line.photoBase64 ? (
+                <>
+                  <img src={line.photoBase64} alt="Foto lampiran dari kamera" className="rounded-xl max-h-40 w-full object-cover" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-500">Diambil {line.photoCapturedAt ? new Date(line.photoCapturedAt).toLocaleString('id-ID') : 'melalui kamera'}</span>
+                    <button type="button" className="btn-ghost text-xs" onClick={() => setLine(kind, line.key, { photoBase64: '', photoCaptureMethod: '', photoCapturedAt: '' })}><RefreshCw className="w-3.5 h-3.5" /> Ambil Ulang</button>
+                  </div>
+                </>
+              ) : isLineCameraOpen ? (
+                <div className="flex flex-col gap-2">
+                  <video ref={videoRef} autoPlay muted playsInline className="w-full rounded-xl bg-black aspect-video object-cover" />
+                  <div className="flex gap-2">
+                    <button type="button" className="btn-primary flex-1" onClick={captureCurrentCamera}><Camera className="w-4 h-4" /> Ambil Foto</button>
+                    <button type="button" className="btn-ghost" onClick={stopCamera}>Batal</button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="rounded-xl border-2 border-dashed border-emerald-500/50 bg-emerald-500/5 p-4 flex items-center justify-center gap-2 text-emerald-600" onClick={() => void startCamera({ type: 'LINE', kind, key: line.key })}>
+                  <Camera className="w-5 h-5" /><span className="text-xs font-bold">Ambil Foto dengan Kamera</span>
+                </button>
+              )}
+              {cameraError && <p className="text-[10px] text-rose-500">{cameraError}</p>}
+              {!line.photoBase64 && requestedQty(line) > 0 && <p className="text-[10px] text-rose-500">Foto kamera wajib dilampirkan sebelum Submit.</p>}
+            </div>
             <div>
-              <label className="block text-[11px] font-semibold mb-1">Keterangan</label>
-              <textarea className="input-glass" rows={2} placeholder="Jelaskan kondisi atau temuan..." value={line.keterangan} onChange={(e) => setLine(kind, line.key, { keterangan: e.target.value })} />
+              <label className="block text-[11px] font-semibold mb-1">Keterangan *</label>
+              <textarea className="input-glass" rows={2} placeholder="Jelaskan kebutuhan pengadaan atau kondisi barang/komponen..." value={line.keterangan} onChange={(e) => setLine(kind, line.key, { keterangan: e.target.value })} />
             </div>
           </div>
         );
@@ -366,7 +473,7 @@ export const PublicQrReportPage: React.FC<{
                   <div><label className="block text-xs font-semibold mb-1">Jabatan *</label><input className="input-glass" placeholder="Masukkan jabatan..." value={reporterPosition} onChange={(e) => setReporterPosition(e.target.value)} required /></div>
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 flex flex-col gap-3">
                     <div className="flex items-center justify-between"><div className="text-xs font-bold">Foto Selfie Penghuni <span className="text-rose-500">* WAJIB</span></div>{selfie && <span className="text-[10px] text-emerald-600 font-bold">Foto diambil</span>}</div>
-                    {selfie ? <div className="flex flex-col gap-2"><img src={selfie} alt="Foto selfie dari kamera" className="rounded-xl max-h-72 w-full object-contain bg-slate-950" /><button type="button" className="btn-ghost text-xs" onClick={() => setSelfie('')}>Ambil Ulang Foto</button></div> : cameraOpen ? <div className="flex flex-col gap-2"><video ref={videoRef} autoPlay muted playsInline className="w-full rounded-xl bg-black aspect-video object-cover" /><div className="flex gap-2"><button type="button" className="btn-primary flex-1" onClick={captureSelfie}><Camera className="w-4 h-4" /> Ambil Foto</button><button type="button" className="btn-ghost" onClick={stopCamera}>Batal</button></div></div> : <button type="button" className="rounded-xl border-2 border-dashed border-emerald-500/50 bg-emerald-500/5 p-5 flex flex-col items-center gap-2 text-emerald-600" onClick={() => void startCamera()}><Camera className="w-7 h-7" /><span className="text-xs font-bold">Buka Kamera Selfie</span><span className="text-[10px] text-slate-500">Tidak ada fitur upload galeri untuk selfie.</span></button>}
+                    {selfie ? <div className="flex flex-col gap-2"><img src={selfie} alt="Foto selfie dari kamera" className="rounded-xl max-h-72 w-full object-contain bg-slate-950" /><button type="button" className="btn-ghost text-xs" onClick={() => setSelfie('')}><RefreshCw className="w-3.5 h-3.5" /> Ambil Ulang Foto</button></div> : cameraTarget?.type === 'SELFIE' ? <div className="flex flex-col gap-2"><video ref={videoRef} autoPlay muted playsInline className="w-full rounded-xl bg-black aspect-video object-cover" /><div className="flex gap-2"><button type="button" className="btn-primary flex-1" onClick={captureCurrentCamera}><Camera className="w-4 h-4" /> Ambil Foto</button><button type="button" className="btn-ghost" onClick={stopCamera}>Batal</button></div></div> : <button type="button" className="rounded-xl border-2 border-dashed border-emerald-500/50 bg-emerald-500/5 p-5 flex flex-col items-center gap-2 text-emerald-600" onClick={() => void startCamera({ type: 'SELFIE' })}><Camera className="w-7 h-7" /><span className="text-xs font-bold">Buka Kamera Selfie</span><span className="text-[10px] text-slate-500">Tidak tersedia upload galeri.</span></button>}
                     {cameraError && <div className="text-xs text-rose-500">{cameraError}</div>}
                     {!window.isSecureContext && <div className="text-[10px] text-amber-600">Browser saat ini tidak berada pada koneksi aman. Kamera biasanya memerlukan HTTPS atau localhost.</div>}
                   </div>
@@ -378,8 +485,9 @@ export const PublicQrReportPage: React.FC<{
                   <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3 text-xs"><b>Pengaju:</b> {reporterName} · {reporterPosition}<span className="block text-[10px] text-slate-500 mt-1">Data pembanding penghuni terdaftar disimpan untuk pemeriksaan HRPA dan HROPS.</span></div>
                   {renderReportLines('INVENTARIS', 'Inventaris', inventory, inventoryLines)}
                   {renderReportLines('KELAYAKAN', 'Kelayakan', eligibility, eligibilityLines)}
-                  {error && <div className="rounded-xl bg-rose-500/10 p-3 text-xs font-semibold text-rose-500">{error}</div>}
-                  <div className="flex flex-col-reverse sm:flex-row gap-2"><button type="button" className="btn-ghost flex-1" onClick={() => setStep(1)}><ChevronLeft className="w-4 h-4" /> Kembali ke Tahap 1</button><button type="submit" disabled={submitting} className="btn-primary flex-1 py-3">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}{submitting ? 'Mengirim Tiket...' : 'AJUKAN TIKET QR'}</button></div>
+                  {(error || !canSubmitTicket) && <div className="rounded-xl bg-rose-500/10 p-3 text-xs font-semibold text-rose-500">{error || stage2ReadyMessage}</div>}
+                  <div className="flex flex-col-reverse sm:flex-row gap-2"><button type="button" className="btn-ghost flex-1" onClick={() => { setError(''); stopCamera(); setStep(1); }}><ChevronLeft className="w-4 h-4" /> Kembali ke Tahap 1</button><button type="submit" disabled={submitting || !canSubmitTicket} className="btn-primary flex-1 py-3 disabled:cursor-not-allowed disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}{submitting ? 'Mengirim Tiket...' : 'AJUKAN TIKET QR'}</button></div>
+                  <p className="text-[10px] text-slate-500">Tombol Submit aktif setelah minimal satu laporan terisi, keterangan lengkap, dan seluruh item yang dilaporkan sudah memiliki foto hasil kamera langsung. Foto galeri/file tidak tersedia.</p>
                 </form>
               )}
             </>

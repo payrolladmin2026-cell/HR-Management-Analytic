@@ -995,13 +995,18 @@ function qrGetUnit_(qr) {
   }) || null;
 }
 
-function qrReservedQty_(unitId, itemId, itemKind) {
+function qrReservedQty_(unitId, itemId, itemKind, actionType) {
   var total = 0;
   readSheetObjects_('Repair_Requests').forEach(function (ticket) {
     if (String(ticket.unit_id) !== String(unitId) || !qrActiveTicketStatus_(ticket.workflow_status)) return;
     var lines = qrParseJsonArray_(itemKind === 'INVENTARIS' ? ticket.inventory_items_json : ticket.kelayakan_items_json);
     lines.forEach(function (line) {
-      if (String(line.item_id) === String(itemId)) {
+      if (String(line.item_id) !== String(itemId)) return;
+      // Tiket lama tidak memiliki action_type; perlakukan sebagai Perbaikan.
+      var lineAction = String(line.action_type || 'PERBAIKAN').toUpperCase();
+      if (actionType === 'PENGADAAN' && lineAction === 'PENGADAAN') {
+        total += qrNumber_(line.qty_pengadaan);
+      } else if (actionType === 'PERBAIKAN' && lineAction !== 'PENGADAAN') {
         total += qrNumber_(line.qty_baik) + qrNumber_(line.qty_rusak_ringan) + qrNumber_(line.qty_rusak_berat);
       }
     });
@@ -1009,16 +1014,33 @@ function qrReservedQty_(unitId, itemId, itemKind) {
   return total;
 }
 
+function qrInventoryPhysicalQty_(item) {
+  return qrNumber_(item.qty_baik) + qrNumber_(item.qty_service) + qrNumber_(item.qty_rusak) + qrNumber_(item.qty_hilang);
+}
+
 function qrInventoryAvailable_(item, unitId) {
-  var systemQty = qrNumber_(item.qty_standar);
-  var classified = qrNumber_(item.qty_baik) + qrNumber_(item.qty_service) + qrNumber_(item.qty_rusak) + qrNumber_(item.qty_hilang) + qrNumber_(item.qty_belum_ada);
-  return Math.max(0, systemQty - classified - qrReservedQty_(unitId, item.id, 'INVENTARIS'));
+  // Hanya unit yang saat ini berkondisi Baik yang dapat diajukan untuk Perbaikan.
+  return Math.max(0, qrNumber_(item.qty_baik) - qrReservedQty_(unitId, item.id, 'INVENTARIS', 'PERBAIKAN'));
+}
+
+function qrInventoryProcurementAvailable_(item, unitId) {
+  var standardQty = qrNumber_(item.qty_standar);
+  var shortage = Math.max(qrNumber_(item.qty_belum_ada), standardQty - qrInventoryPhysicalQty_(item));
+  return Math.max(0, shortage - qrReservedQty_(unitId, item.id, 'INVENTARIS', 'PENGADAAN'));
+}
+
+function qrKelayakanClassifiedQty_(item) {
+  return qrNumber_(item.baik) + qrNumber_(item.rusak_ringan) + qrNumber_(item.rusak_sedang) + qrNumber_(item.rusak_berat);
 }
 
 function qrKelayakanAvailable_(item, unitId) {
-  var systemQty = qrNumber_(item.jumlah);
-  var classified = qrNumber_(item.baik) + qrNumber_(item.rusak_ringan) + qrNumber_(item.rusak_sedang) + qrNumber_(item.rusak_berat);
-  return Math.max(0, systemQty - classified - qrReservedQty_(unitId, item.id, 'KELAYAKAN'));
+  // Komponen yang dapat dilaporkan untuk perbaikan adalah bagian yang masih Baik.
+  return Math.max(0, qrNumber_(item.baik) - qrReservedQty_(unitId, item.id, 'KELAYAKAN', 'PERBAIKAN'));
+}
+
+function qrKelayakanProcurementAvailable_(item, unitId) {
+  var shortage = Math.max(0, qrNumber_(item.jumlah) - qrKelayakanClassifiedQty_(item));
+  return Math.max(0, shortage - qrReservedQty_(unitId, item.id, 'KELAYAKAN', 'PENGADAAN'));
 }
 
 function handlePublicQrData_(qr) {
@@ -1029,7 +1051,10 @@ function handlePublicQrData_(qr) {
   }).map(function (item) {
     return {
       id: String(item.id), name: String(item.nama_barang || ''), system_qty: qrNumber_(item.qty_standar),
-      available_qty: qrInventoryAvailable_(item, unit.id), masa_pakai: String(item.masa_pakai || ''),
+      good_qty: qrNumber_(item.qty_baik),
+      available_qty: qrInventoryAvailable_(item, unit.id),
+      procurement_qty: qrInventoryProcurementAvailable_(item, unit.id),
+      masa_pakai: String(item.masa_pakai || ''),
       spesifikasi: String(item.spesifikasi || ''), satuan: 'Unit'
     };
   });
@@ -1038,8 +1063,10 @@ function handlePublicQrData_(qr) {
   }).map(function (item) {
     return {
       id: String(item.id), name: String(item.komponen || ''), system_qty: qrNumber_(item.jumlah),
-      available_qty: qrKelayakanAvailable_(item, unit.id), masa_pakai: '',
-      spesifikasi: '', satuan: String(item.satuan || 'Unit')
+      good_qty: qrNumber_(item.baik),
+      available_qty: qrKelayakanAvailable_(item, unit.id),
+      procurement_qty: qrKelayakanProcurementAvailable_(item, unit.id),
+      masa_pakai: '', spesifikasi: '', satuan: String(item.satuan || 'Unit')
     };
   });
   return {
@@ -1069,46 +1096,72 @@ function qrNormalizeLines_(rawLines, kind, unitId) {
   var masterRows = readSheetObjects_(sheetName).filter(function (row) { return String(row.unit_id) === String(unitId); });
   var byId = {};
   masterRows.forEach(function (row) { byId[String(row.id)] = row; });
-  var grouped = {};
+  var groupedRepair = {};
+  var groupedProcurement = {};
   var normalized = [];
 
   rows.forEach(function (raw, index) {
     var id = String(raw.item_id || '').trim();
     var master = byId[id];
     if (!id || !master) throw new Error('Item laporan ' + (index + 1) + ' tidak terdaftar pada unit ini.');
+    var actionType = String(raw.action_type || 'PERBAIKAN').toUpperCase();
+    if (['PERBAIKAN', 'PENGADAAN'].indexOf(actionType) === -1) throw new Error('Jenis pengajuan tidak valid untuk ' + (index + 1) + '.');
     var good = qrNumber_(raw.qty_baik);
     var light = qrNumber_(raw.qty_rusak_ringan);
     var heavy = qrNumber_(raw.qty_rusak_berat);
-    var requested = good + light + heavy;
+    var addQty = qrNumber_(raw.qty_pengadaan);
+    var requested = actionType === 'PENGADAAN' ? addQty : good + light + heavy;
     if (requested < 1) return;
     if (!String(raw.keterangan || '').trim()) throw new Error('Keterangan wajib diisi untuk ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + '.');
     var priority = String(raw.prioritas || 'Sedang');
     if (['Rendah', 'Sedang', 'Tinggi'].indexOf(priority) === -1) throw new Error('Prioritas laporan tidak valid.');
-    var allowed = kind === 'INVENTARIS' ? qrInventoryAvailable_(master, unitId) : qrKelayakanAvailable_(master, unitId);
-    grouped[id] = (grouped[id] || 0) + requested;
-    if (grouped[id] > allowed) {
-      throw new Error('Jumlah laporan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi sisa unit yang dapat dilaporkan (' + allowed + ').');
+
+    // Setiap baris pengajuan wajib melampirkan foto dari kamera langsung.
+    var photo = String(raw.photoBase64 || '');
+    var captureMethod = String(raw.photoCaptureMethod || '').toUpperCase();
+    if (captureMethod !== 'CAMERA' || photo.indexOf('data:image/') !== 0) {
+      throw new Error('Foto kamera wajib dilampirkan untuk ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + '. Upload file/galeri tidak diterima.');
     }
+
+    var allowed;
+    if (actionType === 'PENGADAAN') {
+      if (good + light + heavy > 0) throw new Error('Pengadaan tidak boleh mencampur jumlah kondisi perbaikan.');
+      allowed = kind === 'INVENTARIS' ? qrInventoryProcurementAvailable_(master, unitId) : qrKelayakanProcurementAvailable_(master, unitId);
+      groupedProcurement[id] = (groupedProcurement[id] || 0) + addQty;
+      if (groupedProcurement[id] > allowed) {
+        throw new Error('Pengadaan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi kekurangan standar (' + allowed + ').');
+      }
+    } else {
+      if (addQty > 0) throw new Error('Perbaikan tidak boleh mengisi Qty Penambahan.');
+      allowed = kind === 'INVENTARIS' ? qrInventoryAvailable_(master, unitId) : qrKelayakanAvailable_(master, unitId);
+      groupedRepair[id] = (groupedRepair[id] || 0) + requested;
+      if (groupedRepair[id] > allowed) {
+        throw new Error('Jumlah perbaikan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi unit berkondisi Baik yang tersedia (' + allowed + ').');
+      }
+    }
+
     var line = {
       item_id: id,
       item_name: String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen),
       item_kind: kind,
+      action_type: actionType,
       system_qty: kind === 'INVENTARIS' ? qrNumber_(master.qty_standar) : qrNumber_(master.jumlah),
       available_qty: allowed,
-      qty_baik: good,
-      qty_rusak_ringan: light,
-      qty_rusak_berat: heavy,
+      qty_pengadaan: actionType === 'PENGADAAN' ? addQty : 0,
+      qty_baik: actionType === 'PERBAIKAN' ? good : 0,
+      qty_rusak_ringan: actionType === 'PERBAIKAN' ? light : 0,
+      qty_rusak_berat: actionType === 'PERBAIKAN' ? heavy : 0,
       prioritas: priority,
       keterangan: String(raw.keterangan || '').trim(),
       foto_url: '',
-      foto_drive_file_id: ''
+      foto_drive_file_id: '',
+      photo_capture_method: 'CAMERA',
+      photo_captured_at: String(raw.photoCapturedAt || new Date().toISOString())
     };
-    if (raw.photoBase64) {
-      var saved = qrSaveImage_(raw.photoBase64, 'QR_' + kind + '_' + id + '_' + Date.now() + '.jpg');
-      if (!saved.ok) throw new Error(saved.error || 'Gagal menyimpan foto lampiran.');
-      line.foto_url = saved.url;
-      line.foto_drive_file_id = saved.id;
-    }
+    var saved = qrSaveImage_(photo, 'QR_' + kind + '_' + id + '_' + Date.now() + '.jpg');
+    if (!saved.ok || !saved.id || !saved.url) throw new Error(saved.error || 'Gagal menyimpan foto lampiran ke Drive.');
+    line.foto_url = saved.url;
+    line.foto_drive_file_id = saved.id;
     normalized.push(line);
   });
   return normalized;
@@ -1150,7 +1203,10 @@ function handlePublicQrSubmit_(body) {
     if (inventoryLines.length) categories.push('Inventaris');
     if (kelayakanLines.length) categories.push('Kelayakan');
     var description = allLines.map(function (line) {
-      return line.item_name + ': Baik ' + line.qty_baik + ', Rusak Ringan ' + line.qty_rusak_ringan + ', Rusak Berat ' + line.qty_rusak_berat;
+      if (String(line.action_type || 'PERBAIKAN').toUpperCase() === 'PENGADAAN') {
+        return line.item_name + ': Pengadaan +' + qrNumber_(line.qty_pengadaan);
+      }
+      return line.item_name + ': Tetap Baik ' + line.qty_baik + ', Rusak Ringan ' + line.qty_rusak_ringan + ', Rusak Berat ' + line.qty_rusak_berat;
     }).join(' | ');
     var highestPriority = allLines.some(function (line) { return line.prioritas === 'Tinggi'; }) ? 'Tinggi' :
       (allLines.some(function (line) { return line.prioritas === 'Sedang'; }) ? 'Sedang' : 'Rendah');
@@ -1211,20 +1267,49 @@ function qrApplyApprovedLines_(ticket) {
   inventoryLines.forEach(function (line) {
     var row = readSheetObjects_('Inventory_Detail').find(function (x) { return String(x.id) === String(line.item_id) && String(x.unit_id) === String(ticket.unit_id); });
     if (!row) throw new Error('Data inventaris ' + line.item_name + ' tidak ditemukan saat persetujuan.');
-    row.qty_baik = qrNumber_(row.qty_baik) + qrNumber_(line.qty_baik);
-    row.qty_service = qrNumber_(row.qty_service) + qrNumber_(line.qty_rusak_ringan);
-    row.qty_rusak = qrNumber_(row.qty_rusak) + qrNumber_(line.qty_rusak_berat);
+    var actionType = String(line.action_type || 'PERBAIKAN').toUpperCase();
+    if (actionType === 'PENGADAAN') {
+      var addQty = qrNumber_(line.qty_pengadaan);
+      var physical = qrInventoryPhysicalQty_(row);
+      var shortage = Math.max(qrNumber_(row.qty_belum_ada), qrNumber_(row.qty_standar) - physical);
+      if (addQty < 1 || addQty > shortage) throw new Error('Qty pengadaan ' + line.item_name + ' sudah tidak sesuai dengan kekurangan standar. Muat ulang tiket dan periksa kembali.');
+      row.qty_baik = qrNumber_(row.qty_baik) + addQty;
+      row.qty_belum_ada = Math.max(0, shortage - addQty);
+    } else {
+      var light = qrNumber_(line.qty_rusak_ringan);
+      var heavy = qrNumber_(line.qty_rusak_berat);
+      var damaged = light + heavy;
+      if (damaged > qrNumber_(row.qty_baik)) throw new Error('Stok Baik ' + line.item_name + ' tidak cukup untuk memproses perubahan kondisi.');
+      // Baris laporan berasal dari unit yang sebelumnya berstatus Baik.
+      // Qty Baik yang dilaporkan tetap Baik; hanya jumlah yang rusak dipindahkan statusnya.
+      row.qty_baik = qrNumber_(row.qty_baik) - damaged;
+      row.qty_service = qrNumber_(row.qty_service) + light;
+      row.qty_rusak = qrNumber_(row.qty_rusak) + heavy;
+    }
     var classified = qrNumber_(row.qty_baik) + qrNumber_(row.qty_service) + qrNumber_(row.qty_rusak) + qrNumber_(row.qty_hilang) + qrNumber_(row.qty_belum_ada);
     if (classified >= qrNumber_(row.qty_standar)) row.status_item = qrNumber_(row.qty_rusak) > 0 || qrNumber_(row.qty_service) > 0 ? 'Rusak' : 'Clear';
     row.updated_at = new Date().toISOString();
     upsertObject_('Inventory_Detail', 'id', row);
   });
+
   kelayakanLines.forEach(function (line) {
     var row = readSheetObjects_('Kelayakan_Detail').find(function (x) { return String(x.id) === String(line.item_id) && String(x.unit_id) === String(ticket.unit_id); });
     if (!row) throw new Error('Data kelayakan ' + line.item_name + ' tidak ditemukan saat persetujuan.');
-    row.baik = qrNumber_(row.baik) + qrNumber_(line.qty_baik);
-    row.rusak_ringan = qrNumber_(row.rusak_ringan) + qrNumber_(line.qty_rusak_ringan);
-    row.rusak_berat = qrNumber_(row.rusak_berat) + qrNumber_(line.qty_rusak_berat);
+    var actionType = String(line.action_type || 'PERBAIKAN').toUpperCase();
+    if (actionType === 'PENGADAAN') {
+      var addQty = qrNumber_(line.qty_pengadaan);
+      var shortage = Math.max(0, qrNumber_(row.jumlah) - qrKelayakanClassifiedQty_(row));
+      if (addQty < 1 || addQty > shortage) throw new Error('Qty pengadaan kelayakan ' + line.item_name + ' sudah tidak sesuai dengan kekurangan standar.');
+      row.baik = qrNumber_(row.baik) + addQty;
+    } else {
+      var light = qrNumber_(line.qty_rusak_ringan);
+      var heavy = qrNumber_(line.qty_rusak_berat);
+      var damaged = light + heavy;
+      if (damaged > qrNumber_(row.baik)) throw new Error('Jumlah kondisi Baik ' + line.item_name + ' tidak cukup untuk dipindahkan ke kondisi rusak.');
+      row.baik = qrNumber_(row.baik) - damaged;
+      row.rusak_ringan = qrNumber_(row.rusak_ringan) + light;
+      row.rusak_berat = qrNumber_(row.rusak_berat) + heavy;
+    }
     row.updated_at = new Date().toISOString();
     upsertObject_('Kelayakan_Detail', 'id', row);
   });

@@ -181,11 +181,17 @@ export interface PublicQrMasterItem {
   id: string;
   name: string;
   system_qty: number;
+  /** Jumlah unit berkondisi Baik yang masih boleh dilaporkan sebagai perbaikan. */
   available_qty: number;
+  good_qty: number;
+  /** Kekurangan terhadap standar yang masih boleh diajukan sebagai pengadaan. */
+  procurement_qty: number;
   masa_pakai?: string;
   satuan?: string;
   spesifikasi?: string;
 }
+
+export type PublicQrActionType = 'PERBAIKAN' | 'PENGADAAN';
 
 export interface PublicQrData {
   ok: boolean;
@@ -217,10 +223,14 @@ export interface PublicQrReportLinePayload {
   qty_baik: number;
   qty_rusak_ringan: number;
   qty_rusak_berat: number;
+  action_type: PublicQrActionType;
+  qty_pengadaan: number;
   prioritas: 'Rendah' | 'Sedang' | 'Tinggi';
   keterangan: string;
-  photoBase64?: string;
-  photoMimeType?: string;
+  photoBase64: string;
+  photoMimeType: string;
+  photoCaptureMethod: 'CAMERA';
+  photoCapturedAt: string;
 }
 
 export async function submitPublicQrTicketGas(payload: {
