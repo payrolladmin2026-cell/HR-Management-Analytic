@@ -21,6 +21,7 @@ import {
   RefreshCw,
   PanelLeftClose,
   PanelLeftOpen,
+  Bell,
 } from 'lucide-react';
 import { PageKey } from '../types/housing';
 import { APP_CONFIG, ROLE_LABELS } from '../config/appConfig';
@@ -28,6 +29,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataDraftContext';
 import { DraftSyncModal } from './DraftSyncModal';
+import { fetchQrNotificationCountGas } from '../services/gasApi';
 
 export const NAV_ITEMS: Array<{ key: PageKey; label: string; short: string; icon: React.ReactNode }> = [
   { key: 'dashboard', label: 'Dashboard', short: 'Home', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -44,10 +46,11 @@ export const Layout: React.FC<{
   children: React.ReactNode;
 }> = ({ activePage, onNavigate, children }) => {
   const { theme, toggleTheme } = useTheme();
-  const { user, isCloudMode, logout, isAdmin } = useAuth();
-  const { pendingCount, cloudStatus, refreshFromCloud, showTrial, setShowTrial, totalTrialCount } = useData();
+  const { user, session, isCloudMode, logout, isAdmin } = useAuth();
+  const { pendingCount, cloudStatus, refreshFromCloud, showTrial, setShowTrial, totalTrialCount, db } = useData();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draftModalOpen, setDraftModalOpen] = useState(false);
+  const [qrNotificationCount, setQrNotificationCount] = useState(0);
   const [desktopNavCollapsed, setDesktopNavCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem('hma_desktop_nav_collapsed') === '1';
@@ -61,6 +64,23 @@ export const Layout: React.FC<{
   );
 
   const mobilePrimary: PageKey[] = ['dashboard', 'perumahan', 'monitoring', 'peta'];
+  const approverRole = user?.role === 'KTU' || user?.role === 'HRPA' || user?.role === 'HROPS';
+  // Poll a lightweight, role-scoped count. This avoids reloading the entire
+  // application database or showing a toast on every notification refresh.
+  useEffect(() => {
+    if (!isCloudMode || !approverRole || !session?.token) {
+      setQrNotificationCount(0);
+      return;
+    }
+    let active = true;
+    const loadCount = async () => {
+      const result = await fetchQrNotificationCountGas(session.token);
+      if (active && result.ok) setQrNotificationCount(Math.max(0, Number(result.count) || 0));
+    };
+    void loadCount();
+    const timer = window.setInterval(() => { void loadCount(); }, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [isCloudMode, approverRole, session?.token]);
 
   const activeItem =
     visibleNavItems.find((n) => n.key === activePage) || visibleNavItems[0];
@@ -257,6 +277,19 @@ export const Layout: React.FC<{
                 <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-extrabold">
                   {pendingCount}
                 </span>
+              </button>
+            )}
+
+            {approverRole && (
+              <button
+                type="button"
+                onClick={() => handleNav('monitoring')}
+                className="relative flex h-9 w-9 items-center justify-center rounded-xl glass-panel text-slate-600 transition hover:border-rose-500/40 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-400"
+                aria-label={`Notifikasi Tiket QR: ${qrNotificationCount} menunggu tindakan`}
+                title={`${qrNotificationCount} tiket menunggu tindakan Anda`}
+              >
+                <Bell className="h-4 w-4" />
+                {qrNotificationCount > 0 && <span className="absolute -right-1 -top-1 flex min-w-[17px] h-[17px] items-center justify-center rounded-full border-2 border-white bg-rose-600 px-1 text-[9px] font-extrabold text-white dark:border-slate-950">{qrNotificationCount > 99 ? '99+' : qrNotificationCount}</span>}
               </button>
             )}
 

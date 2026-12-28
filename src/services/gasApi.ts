@@ -176,3 +176,82 @@ export async function submitPublicRepairReportGas(payload: {
     report?: RepairRequestRecord;
   }>;
 }
+
+export interface PublicQrMasterItem {
+  id: string;
+  name: string;
+  system_qty: number;
+  available_qty: number;
+  masa_pakai?: string;
+  satuan?: string;
+  spesifikasi?: string;
+}
+
+export interface PublicQrData {
+  ok: boolean;
+  error?: string;
+  unit?: Partial<UnitRecord>;
+  inventory?: PublicQrMasterItem[];
+  eligibility?: PublicQrMasterItem[];
+}
+
+export async function fetchPublicQrDataGas(qr: string): Promise<PublicQrData> {
+  const url = getGasUrl();
+  if (!url) return { ok: false, error: 'URL Google Apps Script belum diatur.' };
+  const sep = url.includes('?') ? '&' : '?';
+  try {
+    const response = await fetch(`${url}${sep}action=publicQrData&qr=${encodeURIComponent(qr)}&_t=${Date.now()}`, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    return (await response.json()) as PublicQrData;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export interface PublicQrReportLinePayload {
+  item_id: string;
+  item_name: string;
+  item_kind: 'INVENTARIS' | 'KELAYAKAN';
+  qty_baik: number;
+  qty_rusak_ringan: number;
+  qty_rusak_berat: number;
+  prioritas: 'Rendah' | 'Sedang' | 'Tinggi';
+  keterangan: string;
+  photoBase64?: string;
+  photoMimeType?: string;
+}
+
+export async function submitPublicQrTicketGas(payload: {
+  qr: string;
+  reporter_name: string;
+  reporter_position: string;
+  selfieBase64: string;
+  selfieMimeType: string;
+  inventory_items: PublicQrReportLinePayload[];
+  kelayakan_items: PublicQrReportLinePayload[];
+}): Promise<GasResponse & { ticket?: RepairRequestRecord }> {
+  return postGas({ action: 'publicQrSubmit', ...payload }) as Promise<GasResponse & { ticket?: RepairRequestRecord }>;
+}
+
+export async function reviewQrTicketGas(
+  token: string,
+  ticketId: string,
+  decision: 'SUBMIT' | 'REVISION' | 'REJECT' | 'APPROVE',
+  note: string
+): Promise<GasResponse & { ticket?: RepairRequestRecord }> {
+  return postGas({ action: 'qrTicketDecision', token, ticketId, decision, note }) as Promise<GasResponse & { ticket?: RepairRequestRecord }>;
+}
+
+export async function fetchQrNotificationCountGas(token: string): Promise<{ ok: boolean; count: number; error?: string }> {
+  const url = getGasUrl();
+  if (!url) return { ok: false, count: 0, error: 'URL Google Apps Script belum diatur.' };
+  const separator = url.includes('?') ? '&' : '?';
+  try {
+    const response = await fetch(`${url}${separator}action=qrNotificationCount&token=${encodeURIComponent(token)}&_t=${Date.now()}`, { method: 'GET', redirect: 'follow' });
+    return (await response.json()) as { ok: boolean; count: number; error?: string };
+  } catch (error) {
+    return { ok: false, count: 0, error: error instanceof Error ? error.message : String(error) };
+  }
+}

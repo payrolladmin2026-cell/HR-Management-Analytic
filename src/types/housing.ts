@@ -167,6 +167,8 @@ export interface PenghuniRecord {
   tanggal_masuk: string;
   tanggal_keluar: string;
   catatan: string;
+  foto_url?: string;
+  foto_drive_file_id?: string;
   is_trial: boolean;
   trial_batch_id: string;
   updated_at?: string;
@@ -232,6 +234,29 @@ export interface MapBlockRecord {
   updated_at?: string;
 }
 
+export type RepairWorkflowStatus =
+  | 'PENDING_KTU'
+  | 'PENDING_HRPA'
+  | 'PENDING_HROPS'
+  | 'REVISION_KTU'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface RepairReportLineRecord {
+  item_id: string;
+  item_name: string;
+  item_kind: 'INVENTARIS' | 'KELAYAKAN';
+  system_qty: number;
+  available_qty: number;
+  qty_baik: number;
+  qty_rusak_ringan: number;
+  qty_rusak_berat: number;
+  prioritas: 'Rendah' | 'Sedang' | 'Tinggi';
+  keterangan: string;
+  foto_url?: string;
+  foto_drive_file_id?: string;
+}
+
 export interface RepairRequestRecord {
   id: string;
   kode_wilayah: string;
@@ -242,10 +267,36 @@ export interface RepairRequestRecord {
   deskripsi: string;
   prioritas: 'Rendah' | 'Sedang' | 'Tinggi';
   foto_url: string;
-  status: 'Baru' | 'Ditinjau' | 'Proses' | 'Selesai';
+  status: string;
   source: 'QR_PUBLIC' | 'INTERNAL';
   created_at: string;
   updated_at?: string;
+  workflow_status?: RepairWorkflowStatus | string;
+  reporter_position?: string;
+  selfie_url?: string;
+  selfie_drive_file_id?: string;
+  registered_name?: string;
+  registered_nik?: string;
+  registered_position?: string;
+  identity_match?: 'COCOK' | 'TIDAK_COCOK' | 'TIDAK_DITEMUKAN' | string;
+  inventory_items_json?: string;
+  kelayakan_items_json?: string;
+  workflow_history_json?: string;
+  revision_note?: string;
+  ktu_name?: string;
+  ktu_action?: string;
+  ktu_note?: string;
+  ktu_at?: string;
+  hrpa_name?: string;
+  hrpa_action?: string;
+  hrpa_note?: string;
+  hrpa_at?: string;
+  hrops_name?: string;
+  hrops_action?: string;
+  hrops_note?: string;
+  hrops_at?: string;
+  approved_at?: string;
+  master_applied_at?: string;
 }
 
 export interface TrialRegistryRecord {

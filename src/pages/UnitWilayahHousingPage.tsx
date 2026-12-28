@@ -200,6 +200,9 @@ export const UnitWilayahHousingPage: React.FC<{
 
 
   const [penghuniModal, setPenghuniModal] = useState(false);
+  const [penghuniPhotoBase64, setPenghuniPhotoBase64] = useState('');
+  const [penghuniPhotoMime, setPenghuniPhotoMime] = useState('image/jpeg');
+  const [uploadingPenghuniPhoto, setUploadingPenghuniPhoto] = useState(false);
 
   const [templateModal, setTemplateModal] = useState<InventoryTemplateItem | null>(null);
 
@@ -396,6 +399,11 @@ export const UnitWilayahHousingPage: React.FC<{
     ),
     [penghuniForUnit, normalizedDetailSearch]
   );
+
+  const activeResidentCount = penghuniForUnit.filter((person) => person.status_huni === 'Aktif').length;
+  const vacantResidentSlots = selectedUnit && Number(selectedUnit.kapasitas) > 0
+    ? Math.max(0, Number(selectedUnit.kapasitas) - activeResidentCount)
+    : 0;
 
   const canSeeTemplates =
     user?.role === 'Admin' || user?.role === 'HROPS';
@@ -862,10 +870,47 @@ export const UnitWilayahHousingPage: React.FC<{
     setKelayakanModal(null);
   };
 
-  const savePenghuni = (e: React.FormEvent) => {
+  const handlePenghuniPhoto = (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      window.alert('Lampiran harus berupa file gambar.');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      window.alert('Ukuran foto maksimal 8 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPenghuniPhotoBase64(String(reader.result || ''));
+      setPenghuniPhotoMime(file.type || 'image/jpeg');
+    };
+    reader.onerror = () => window.alert('Foto tidak dapat dibaca.');
+    reader.readAsDataURL(file);
+  };
+
+  const savePenghuni = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!selectedUnit || !pghForm.nama.trim()) return;
+    if (Number(selectedUnit.kapasitas) > 0 && penghuniForUnit.filter((person) => person.status_huni === 'Aktif').length >= Number(selectedUnit.kapasitas)) {
+      window.alert(`Kapasitas ${selectedUnit.nomor_rumah} sudah penuh (${selectedUnit.kapasitas} orang).`);
+      return;
+    }
+
+    setUploadingPenghuniPhoto(true);
+    let fotoUrl = '';
+    let fotoDriveFileId = '';
+    if (penghuniPhotoBase64 && session?.token) {
+      const uploaded = await uploadPhotoGas(session.token, `PENGHUNI_${selectedUnit.kode_wilayah}_${selectedUnit.nomor_rumah}_${Date.now()}.jpg`, penghuniPhotoMime, penghuniPhotoBase64);
+      if (!uploaded.ok) {
+        setUploadingPenghuniPhoto(false);
+        window.alert(uploaded.error || 'Foto penghuni gagal disimpan ke Google Drive.');
+        return;
+      }
+      fotoUrl = String(uploaded.url || '');
+      fotoDriveFileId = String(uploaded.id || '');
+    }
 
     const rec: PenghuniRecord = {
       id: buildUid('PGH'),
@@ -884,6 +929,8 @@ export const UnitWilayahHousingPage: React.FC<{
       tanggal_masuk: new Date().toISOString().slice(0, 10),
       tanggal_keluar: '',
       catatan: '',
+      foto_url: fotoUrl,
+      foto_drive_file_id: fotoDriveFileId,
       is_trial: false,
       trial_batch_id: '',
     };
@@ -896,6 +943,9 @@ export const UnitWilayahHousingPage: React.FC<{
     );
 
     setPenghuniModal(false);
+    setPenghuniPhotoBase64('');
+    setPenghuniPhotoMime('image/jpeg');
+    setUploadingPenghuniPhoto(false);
 
     setPghForm({
       nik: '',
@@ -3635,7 +3685,7 @@ export const UnitWilayahHousingPage: React.FC<{
                   </div>
 
                   <div className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
-                    {penghuniForUnit.length} Penghuni
+                    {activeResidentCount} / {selectedUnit.kapasitas || '-'} Penghuni Aktif
                   </div>
                 </div>
 
@@ -3667,13 +3717,16 @@ export const UnitWilayahHousingPage: React.FC<{
             </GlassCard>
 
 
-            {filteredPenghuniForUnit.length > 0 ? (
+            {filteredPenghuniForUnit.length > 0 || (!normalizedDetailSearch && vacantResidentSlots > 0) ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {filteredPenghuniForUnit.map((p) => (
                   <div
                     key={p.id}
                     className="rounded-2xl border border-slate-200 bg-white/80 p-4 dark:border-slate-800 dark:bg-slate-900/70"
                   >
+                    <div className="flex items-start gap-3">
+                      {p.foto_url ? <img src={p.foto_url} alt={`Foto ${p.nama}`} className="h-14 w-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700" /> : <div className="h-14 w-14 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400"><Users className="h-6 w-6" /></div>}
+                      <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
 
                       <div>
@@ -3704,6 +3757,9 @@ export const UnitWilayahHousingPage: React.FC<{
                       </div>
                     </div>
 
+                      </div>
+                    </div>
+
                     {canEditOperational && (
                       <button
                         type="button"
@@ -3723,6 +3779,17 @@ export const UnitWilayahHousingPage: React.FC<{
                       </button>
                     )}
                   </div>
+                ))}
+                {!normalizedDetailSearch && Array.from({ length: vacantResidentSlots }, (_, slotIndex) => (
+                  <button
+                    key={`vacant-resident-${slotIndex}`}
+                    type="button"
+                    onClick={() => { setPenghuniPhotoBase64(''); setPenghuniModal(true); }}
+                    className="min-h-32 rounded-2xl border-2 border-dashed border-emerald-500/35 bg-emerald-500/5 p-4 flex items-center gap-3 text-left transition hover:border-emerald-500 hover:bg-emerald-500/10"
+                  >
+                    <div className="h-14 w-14 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400"><Users className="h-6 w-6" /></div>
+                    <div><div className="text-xs font-bold text-slate-700 dark:text-slate-200">Slot Penghuni {activeResidentCount + slotIndex + 1}</div><div className="mt-1 text-[10px] text-slate-500">Belum terdaftar · Foto penghuni ditambahkan saat pendaftaran</div><div className="mt-2 text-[10px] font-bold text-emerald-600">+ Tambah Penghuni</div></div>
+                  </button>
                 ))}
               </div>
             ) : penghuniForUnit.length > 0 ? (
@@ -4403,6 +4470,19 @@ export const UnitWilayahHousingPage: React.FC<{
             </select>
           </div>
 
+          <div className="sm:col-span-2 rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/5 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold">Foto Penghuni</label>
+              <span className="text-[10px] text-slate-500">Kamera atau Galeri · Maks. 8 MB</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="btn-ghost text-xs cursor-pointer"><Camera className="h-3.5 w-3.5" /> Ambil dari Kamera<input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { handlePenghuniPhoto(e.target.files?.[0]); e.currentTarget.value = ''; }} /></label>
+              <label className="btn-ghost text-xs cursor-pointer"><ImageIcon className="h-3.5 w-3.5" /> Pilih dari Galeri<input type="file" accept="image/*" className="hidden" onChange={(e) => { handlePenghuniPhoto(e.target.files?.[0]); e.currentTarget.value = ''; }} /></label>
+            </div>
+            {penghuniPhotoBase64 && <div className="mt-3 flex items-center gap-3"><img src={penghuniPhotoBase64} alt="Pratinjau foto penghuni" className="h-20 w-20 rounded-xl object-cover" /><button type="button" onClick={() => setPenghuniPhotoBase64('')} className="text-xs text-rose-500">Hapus Foto</button></div>}
+            <p className="mt-2 text-[10px] text-slate-500">Setiap penghuni memiliki satu foto tersendiri. Jumlah slot mengikuti kapasitas rumah dan penghuni aktif yang terdaftar.</p>
+          </div>
+
           <div className="flex justify-end gap-2 sm:col-span-2">
             <button
               type="button"
@@ -4416,7 +4496,8 @@ export const UnitWilayahHousingPage: React.FC<{
               type="submit"
               className="btn-primary text-xs"
             >
-              Simpan Penghuni
+              {uploadingPenghuniPhoto ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {uploadingPenghuniPhoto ? 'Mengunggah Foto...' : 'Simpan Penghuni'}
             </button>
           </div>
         </form>

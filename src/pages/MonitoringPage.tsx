@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, CalendarClock, ChevronRight, ClipboardList, House, MapPin, Plus, Wallet, Wrench, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, CalendarClock, ChevronRight, ClipboardList, House, MapPin, Plus, Wallet, Wrench, X, Eye, CheckCircle2, RotateCcw, Ban, Clock3, UserRound, Loader2 } from 'lucide-react';
 import { useData } from '../context/DataDraftContext';
+import { reviewQrTicketGas } from '../services/gasApi';
 import { useAuth } from '../context/AuthContext';
 import { GlassCard, StatusBadge, EmptyState } from '../components/GlassCard';
 import { ResponsiveTable, TableColumn } from '../components/ResponsiveTable';
@@ -24,12 +25,16 @@ const todayLocal = () => {
 };
 
 export const MonitoringPage: React.FC = () => {
-  const { db, showTrial, queueUpsert } = useData();
-  const { canEdit, isAdmin, user, canAccessWilayah } = useAuth();
+  const { db, showTrial, queueUpsert, refreshFromCloud } = useData();
+  const { canEdit, isAdmin, user, session, canAccessWilayah } = useAuth();
   const canViewBudget = isAdmin || user?.role === 'HROPS';
   const canViewVisits = isAdmin || user?.role === 'HRPA' || user?.role === 'HROPS';
   const [tab, setTab] = useState<'visits' | 'budget' | 'repairs'>(canViewVisits ? 'visits' : 'repairs');
   const [visitModal, setVisitModal] = useState(false);
+  const [selectedTicket, setSelectedTicket] = useState<RepairRequestRecord | null>(null);
+  const [ticketNote, setTicketNote] = useState('');
+  const [ticketDecision, setTicketDecision] = useState<'SUBMIT' | 'REVISION' | 'REJECT' | 'APPROVE'>('SUBMIT');
+  const [ticketBusy, setTicketBusy] = useState(false);
   const [visitStep, setVisitStep] = useState<'region' | 'type' | 'unit' | 'form'>('region');
   const [visitWilayah, setVisitWilayah] = useState<string | null>(null);
   const [visitType, setVisitType] = useState<HouseType | null>(null);
@@ -39,6 +44,7 @@ export const MonitoringPage: React.FC = () => {
   const visits = useMemo(() => db.visits.filter((v) => showTrial || !v.is_trial), [db.visits, showTrial]);
   const budgets = useMemo(() => db.budgets.filter((b) => showTrial || !b.is_trial), [db.budgets, showTrial]);
   const repairs = useMemo(() => db.repairRequests, [db.repairRequests]);
+  useEffect(() => { void refreshFromCloud(); }, [refreshFromCloud]);
   const accessibleWilayah = useMemo(() => db.wilayah.filter((w) => w.status_aktif === 'Aktif' && canAccessWilayah(w.kode_wilayah)).sort((a, b) => a.kode_wilayah.localeCompare(b.kode_wilayah)), [db.wilayah, canAccessWilayah]);
   const regionUnits = useMemo(() => db.units.filter((u) => u.kode_wilayah === visitWilayah && (showTrial || !u.is_trial)), [db.units, visitWilayah, showTrial]);
   const typeUnits = useMemo(() => regionUnits.filter((u) => u.tipe_rumah === visitType), [regionUnits, visitType]);
@@ -98,11 +104,59 @@ export const MonitoringPage: React.FC = () => {
     resetVisit();
   };
 
-  const advanceRepairStatus = (r: RepairRequestRecord) => {
-    const order: RepairRequestRecord['status'][] = ['Baru', 'Ditinjau', 'Proses', 'Selesai'];
-    const next = order[Math.min(order.length - 1, order.indexOf(r.status) + 1)];
-    queueUpsert('repairRequests', { ...r, status: next }, `Tiket ${r.nomor_rumah}`, `Status → ${next}`);
+  const ticketLines = (value?: string) => {
+    try { const parsed = JSON.parse(value || '[]'); return Array.isArray(parsed) ? parsed as Array<Record<string, unknown>> : []; }
+    catch { return []; }
   };
+
+  const ticketWorkflowStatus = (ticket: RepairRequestRecord) => ticket.workflow_status || (ticket.status === 'Selesai' ? 'APPROVED' : 'LEGACY');
+  const workflowLabel = (status: string) => ({
+    PENDING_KTU: 'Menunggu KTU', PENDING_HRPA: 'Menunggu HRPA', PENDING_HROPS: 'Menunggu HROPS',
+    REVISION_KTU: 'Revisi KTU', APPROVED: 'Disetujui HROPS', REJECTED: 'Ditolak', LEGACY: 'Tiket Lama'
+  }[status] || status);
+  const workflowTone = (status: string) => status === 'APPROVED' ? 'emerald' : status === 'REJECTED' ? 'rose' : status === 'LEGACY' ? 'slate' : 'amber';
+  const canReviewTicket = (ticket: RepairRequestRecord) => {
+    const status = ticketWorkflowStatus(ticket);
+    if (user?.role === 'KTU') return status === 'PENDING_KTU' || status === 'REVISION_KTU';
+    if (user?.role === 'HRPA') return status === 'PENDING_HRPA';
+    if (user?.role === 'HROPS') return status === 'PENDING_HROPS';
+    return false;
+  };
+
+  const openTicket = (ticket: RepairRequestRecord) => {
+    setSelectedTicket(ticket);
+    setTicketNote('');
+    setTicketDecision(user?.role === 'HROPS' ? 'APPROVE' : 'SUBMIT');
+  };
+
+  const decideTicket = async (decision: 'SUBMIT' | 'REVISION' | 'REJECT' | 'APPROVE') => {
+    if (!selectedTicket || !session?.token) {
+      window.alert('Sesi cloud tidak ditemukan. Silakan login kembali.');
+      return;
+    }
+    if ((decision === 'REVISION' || decision === 'REJECT') && !ticketNote.trim()) {
+      window.alert('Catatan wajib diisi untuk revisi atau penolakan.');
+      return;
+    }
+    const confirmText = decision === 'REJECT' ? 'Tolak tiket ini secara permanen?' : decision === 'APPROVE' ? 'Setujui tiket dan terapkan perubahan ke data Inventaris/Kelayakan?' : decision === 'REVISION' ? 'Kembalikan tiket kepada KTU untuk revisi?' : 'Kirim tiket ke tahap persetujuan berikutnya?';
+    if (!window.confirm(confirmText)) return;
+    setTicketBusy(true);
+    try {
+      const result = await reviewQrTicketGas(session.token, selectedTicket.id, decision, ticketNote.trim());
+      if (!result.ok) {
+        window.alert(result.error || 'Keputusan tiket gagal disimpan.');
+        return;
+      }
+      await refreshFromCloud();
+      setSelectedTicket(null);
+      setTicketNote('');
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTicketBusy(false);
+    }
+  };
+
 
   const visitCols: TableColumn<VisitRecord>[] = [
     { key: 'unit', label: 'Unit Rumah', mobileRole: 'title', render: (v) => <span className="font-extrabold">{v.kode_wilayah} · {v.tipe_rumah || '-'} · {v.nomor_rumah || 'Belum ditautkan'}</span> },
@@ -176,16 +230,65 @@ export const MonitoringPage: React.FC = () => {
       )}
 
       {tab === 'repairs' && (
-        <ResponsiveTable
-          data={repairs}
-          columns={repairCols}
-          keyExtractor={(r) => r.id}
-          emptyMessage="Belum ada laporan kerusakan dari QR Code."
-          actions={canEdit ? (r) => (
-            r.status !== 'Selesai' ? <button type="button" onClick={() => advanceRepairStatus(r)} className="btn-primary !px-2.5 !py-1.5 text-xs">Majukan Status</button> : <StatusBadge variant="emerald">Selesai</StatusBadge>
-          ) : undefined}
-        />
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              ['Menunggu KTU', repairs.filter((r) => ticketWorkflowStatus(r) === 'PENDING_KTU' || ticketWorkflowStatus(r) === 'REVISION_KTU').length],
+              ['Menunggu HRPA', repairs.filter((r) => ticketWorkflowStatus(r) === 'PENDING_HRPA').length],
+              ['Menunggu HROPS', repairs.filter((r) => ticketWorkflowStatus(r) === 'PENDING_HROPS').length],
+              ['Selesai / Ditolak', repairs.filter((r) => ['APPROVED', 'REJECTED'].includes(ticketWorkflowStatus(r))).length],
+            ].map(([label, value]) => <GlassCard key={String(label)} className="!p-3"><div className="text-[10px] text-slate-500">{label}</div><div className="text-xl font-extrabold mt-1">{value}</div></GlassCard>)}
+          </div>
+          {repairs.length ? repairs.slice().sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).map((ticket) => {
+            const status = ticketWorkflowStatus(ticket);
+            return <GlassCard key={ticket.id} className="!p-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-extrabold">{ticket.kode_wilayah} · {ticket.nomor_rumah}</span><StatusBadge variant={workflowTone(status) as 'emerald' | 'rose' | 'amber' | 'slate'}>{workflowLabel(status)}</StatusBadge></div>
+                  <div className="mt-1 text-xs text-slate-600 dark:text-slate-300">{ticket.pelapor} · {ticket.reporter_position || 'Jabatan belum tersedia'} · {ticket.kategori}</div>
+                  <div className="mt-1 text-[10px] text-slate-500">{ticket.id} · {fmtDateId(String(ticket.created_at || '').slice(0, 10))} · Prioritas {ticket.prioritas}</div>
+                  <p className="mt-2 text-xs text-slate-500 line-clamp-2">{ticket.deskripsi}</p>
+                  {ticket.revision_note && <div className="mt-2 rounded-lg bg-sky-500/10 p-2 text-[11px] text-sky-700 dark:text-sky-300">Catatan revisi: {ticket.revision_note}</div>}
+                </div>
+                <div className="flex gap-2 shrink-0"><button type="button" className="btn-ghost text-xs" onClick={() => openTicket(ticket)}><Eye className="w-3.5 h-3.5"/> Buka Tiket</button>{canReviewTicket(ticket) && <button type="button" className="btn-primary text-xs" onClick={() => openTicket(ticket)}>Review</button>}</div>
+              </div>
+            </GlassCard>;
+          }) : <EmptyState icon={<Wrench />} title="Belum ada tiket QR" description="Pengajuan penghuni akan muncul di sini setelah berhasil dikirim." />}
+        </div>
       )}
+
+      <Modal open={Boolean(selectedTicket)} onClose={() => setSelectedTicket(null)} title={selectedTicket ? `Tiket ${selectedTicket.id}` : 'Detail Tiket QR'} subtitle={selectedTicket ? `${selectedTicket.kode_wilayah} · ${selectedTicket.nomor_rumah}` : ''} maxWidthClass="max-w-4xl">
+        {selectedTicket && (() => {
+          const ticket = selectedTicket;
+          const status = ticketWorkflowStatus(ticket);
+          const invLines = ticketLines(ticket.inventory_items_json);
+          const kelLines = ticketLines(ticket.kelayakan_items_json);
+          const showSystemIdentity = user?.role === 'HRPA' || user?.role === 'HROPS' || isAdmin;
+          const renderLines = (title: string, lines: Array<Record<string, unknown>>) => <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><h4 className="text-xs font-extrabold mb-2">{title}</h4>{lines.length ? <div className="flex flex-col gap-2">{lines.map((line, index) => <div key={`${String(line.item_id)}-${index}`} className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3"><div className="text-xs font-bold">{String(line.item_name || '-')}</div><div className="mt-1 grid grid-cols-3 gap-2 text-[10px]"><span className="text-emerald-600">Baik: {String(line.qty_baik ?? 0)}</span><span className="text-amber-600">Rusak Ringan: {String(line.qty_rusak_ringan ?? 0)}</span><span className="text-rose-600">Rusak Berat: {String(line.qty_rusak_berat ?? 0)}</span></div><div className="mt-1 text-[10px] text-slate-500">Prioritas {String(line.prioritas || '-')} · {String(line.keterangan || '-')}</div>{line.foto_url ? <a href={String(line.foto_url)} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[10px] font-bold text-emerald-600 underline">Lihat Foto Lampiran</a> : null}</div>)}</div> : <p className="text-xs text-slate-500">Tidak ada laporan pada bagian ini.</p>}</section>;
+          return <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2"><div className="text-sm font-extrabold">{ticket.kode_wilayah} · {ticket.nomor_rumah} · {ticket.kategori}</div><StatusBadge variant={workflowTone(status) as 'emerald' | 'rose' | 'amber' | 'slate'}>{workflowLabel(status)}</StatusBadge></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><h4 className="text-xs font-extrabold mb-2">Tahap 1 · Verifikasi Penghuni</h4><div className="flex items-center gap-3"><UserRound className="w-9 h-9 rounded-xl bg-slate-100 p-2 text-slate-500"/><div><div className="text-xs font-bold">{ticket.pelapor}</div><div className="text-[11px] text-slate-500">{ticket.reporter_position || '-'}</div></div></div>{ticket.selfie_url && <a href={ticket.selfie_url} target="_blank" rel="noreferrer" className="mt-2 block text-[11px] text-emerald-600 underline">Lihat Foto Selfie</a>}{showSystemIdentity && <div className="mt-3 rounded-lg bg-sky-500/10 p-3 text-xs"><div className="font-bold text-sky-700 dark:text-sky-300">Data penghuni terdaftar dari sistem</div><div className="mt-1">Nama: <b>{ticket.registered_name || 'Tidak ditemukan'}</b></div><div>NIK / ID: <b>{ticket.registered_nik || '-'}</b></div><div>Jabatan: <b>{ticket.registered_position || '-'}</b></div><div className="mt-1 font-bold">Kecocokan: {ticket.identity_match || 'Tidak diketahui'}</div></div>}</section>
+              <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><h4 className="text-xs font-extrabold mb-2">Riwayat Persetujuan</h4>{(['KTU', 'HRPA', 'HROPS'] as const).map((role) => { const prefix = role.toLowerCase(); const action = ticket[`${prefix}_action` as keyof RepairRequestRecord]; const name = ticket[`${prefix}_name` as keyof RepairRequestRecord]; const note = ticket[`${prefix}_note` as keyof RepairRequestRecord]; const at = ticket[`${prefix}_at` as keyof RepairRequestRecord]; return <div key={role} className="border-b last:border-0 border-slate-100 dark:border-slate-800 py-2"><div className="text-[11px] font-bold">{role} · {String(action || 'Belum diproses')}</div>{name ? <div className="text-[10px] text-slate-500">{String(name)} · {String(at || '')}</div> : null}{note ? <div className="text-[10px] text-slate-500">{String(note)}</div> : null}</div>; })}</section>
+            </div>
+            {renderLines('Tahap 2 · Inventaris', invLines)}
+            {renderLines('Tahap 2 · Kelayakan', kelLines)}
+            {canReviewTicket(ticket) && <div className="rounded-xl border border-emerald-500/20 p-3 flex flex-col gap-3"><div className="text-xs font-extrabold">Keputusan {user?.role}</div>
+              <div><label className="mb-1 block text-[11px] font-semibold">Pilih Keputusan</label><select className="input-glass" value={ticketDecision} onChange={(e) => setTicketDecision(e.target.value as typeof ticketDecision)}>
+                {user?.role === 'KTU' && <><option value="SUBMIT">Ajukan ke HRPA</option><option value="REJECT">Tolak</option></>}
+                {user?.role === 'HRPA' && <><option value="SUBMIT">Ajukan ke HROPS</option><option value="REVISION">Revisi — Kembalikan ke KTU</option><option value="REJECT">Tolak</option></>}
+                {user?.role === 'HROPS' && <><option value="APPROVE">Setujui</option><option value="REVISION">Revisi — Kembalikan ke KTU</option><option value="REJECT">Tolak</option></>}
+              </select></div>
+              <textarea className="input-glass" rows={2} placeholder="Catatan reviewer (wajib untuk revisi atau tolak)..." value={ticketNote} onChange={(e) => setTicketNote(e.target.value)} />
+              <div className="flex justify-end"><button type="button" disabled={ticketBusy} onClick={() => void decideTicket(ticketDecision)} className={`text-xs ${ticketDecision === 'REJECT' ? 'btn-ghost !text-rose-600' : ticketDecision === 'REVISION' ? 'btn-ghost !text-sky-600' : 'btn-primary'}`}>
+                {ticketBusy ? <Loader2 className="w-4 h-4 animate-spin"/> : ticketDecision === 'REJECT' ? <Ban className="w-4 h-4"/> : ticketDecision === 'REVISION' ? <RotateCcw className="w-4 h-4"/> : <CheckCircle2 className="w-4 h-4"/>}
+                {ticketDecision === 'SUBMIT' ? (user?.role === 'KTU' ? 'Ajukan ke HRPA' : 'Ajukan ke HROPS') : ticketDecision === 'APPROVE' ? 'Setujui Tiket' : ticketDecision === 'REVISION' ? 'Kirim Revisi ke KTU' : 'Tolak Tiket'}
+              </button></div>
+            </div>}
+            {!canReviewTicket(ticket) && <p className="text-[11px] text-slate-500">Tiket ini sedang berada di luar giliran review akun Anda atau sudah final.</p>}
+          </div>;
+        })()}
+      </Modal>
 
       <Modal open={visitModal} onClose={resetVisit} title="Catat Kunjungan Rumah" subtitle="Pilih unit rumah terlebih dahulu, kemudian masukkan satu atau beberapa temuan." maxWidthClass="max-w-3xl">
         <div className="mb-4 flex flex-wrap items-center gap-1 text-[11px] text-slate-500">

@@ -71,13 +71,13 @@ const SHEET_SCHEMAS = {
   Kelayakan_Detail: [
     'id', 'kode_wilayah', 'unit_id', 'nomor_rumah', 'tipe_rumah',
     'komponen', 'jumlah', 'satuan', 'rusak_berat', 'rusak_sedang', 'rusak_ringan', 'baik',
-    'keterangan', 'tanggal_cek', 'is_trial', 'trial_batch_id', 'updated_at'
+    'keterangan', 'tanggal_cek', 'foto_unit_json', 'is_trial', 'trial_batch_id', 'updated_at'
   ],
   Penghuni: [
     'id', 'kode_wilayah', 'unit_id', 'nomor_rumah', 'tipe_rumah',
     'nik', 'nama', 'jabatan', 'golongan', 'status_nikah', 'jenis_karyawan',
     'status_huni', 'butuh_rumah', 'tanggal_masuk', 'tanggal_keluar',
-    'catatan', 'is_trial', 'trial_batch_id', 'updated_at'
+    'catatan', 'is_trial', 'trial_batch_id', 'updated_at', 'foto_url', 'foto_drive_file_id'
   ],
   Monitoring_Kunjungan: [
     'id', 'kode_wilayah', 'unit_id', 'tipe_rumah', 'nomor_rumah', 'temuan_json', 'tanggal_kunjungan', 'pic_visitor', 'ringkasan_temuan',
@@ -95,7 +95,14 @@ const SHEET_SCHEMAS = {
   Repair_Requests: [
     'id', 'kode_wilayah', 'unit_id', 'nomor_rumah', 'pelapor',
     'kategori', 'deskripsi', 'prioritas', 'foto_url', 'status',
-    'source', 'created_at', 'updated_at'
+    'source', 'created_at', 'updated_at', 'workflow_status',
+    'reporter_position', 'selfie_url', 'selfie_drive_file_id',
+    'registered_name', 'registered_nik', 'registered_position', 'identity_match',
+    'inventory_items_json', 'kelayakan_items_json', 'workflow_history_json', 'revision_note',
+    'ktu_name', 'ktu_action', 'ktu_note', 'ktu_at',
+    'hrpa_name', 'hrpa_action', 'hrpa_note', 'hrpa_at',
+    'hrops_name', 'hrops_action', 'hrops_note', 'hrops_at',
+    'approved_at', 'master_applied_at'
   ],
   Trial_Registry: ['trial_batch_id', 'label', 'created_by', 'created_at', 'status'],
   Audit_Log: ['id', 'timestamp', 'username', 'role', 'action', 'module', 'summary', 'details_json'],
@@ -147,6 +154,16 @@ function doGet(e) {
       return jsonResponse_(handlePublicUnit_(params.qr || params.unitId || ''));
     }
 
+    if (action === 'publicQrData') {
+      return jsonResponse_(handlePublicQrData_(params.qr || params.unitId || ''));
+    }
+
+    if (action === 'qrNotificationCount') {
+      const session = requireSession_(params.token || '');
+      if (!session.ok) return jsonResponse_(session);
+      return jsonResponse_(handleQrNotificationCount_(session.user));
+    }
+
     if (action === 'bootstrap') {
       const session = requireSession_(params.token || '');
       if (!session.ok) return jsonResponse_(session);
@@ -187,12 +204,20 @@ function doPost(e) {
       return jsonResponse_(handlePublicRepairReport_(body));
     }
 
+    if (action === 'publicQrSubmit') {
+      return jsonResponse_(handlePublicQrSubmit_(body));
+    }
+
     // Semua action tulis lain wajib session valid (tanpa Bridge Key!)
     const session = requireSession_(body.token || '');
     if (!session.ok) return jsonResponse_(session);
 
     if (action === 'bootstrap') {
       return jsonResponse_(handleBootstrap_(session.user));
+    }
+
+    if (action === 'qrTicketDecision') {
+      return jsonResponse_(handleQrTicketDecision_(session.user, body.ticketId, body.decision, body.note));
     }
 
     if (action === 'changeOwnPassword') {
@@ -579,7 +604,9 @@ function handleBootstrap_(user) {
       // Budget hanya tersedia untuk Admin dan HROPS; HROPS hanya baca di frontend/backend.
       budgets: (role === 'Admin' || role === 'HROPS') ? filterVisible(readSheetObjects_('Budget_Perbaikan')) : [],
       mapBlocks: filterVisible(readSheetObjects_('Map_Layout')),
-      repairRequests: filterVisible(readSheetObjects_('Repair_Requests')),
+      repairRequests: filterVisible(readSheetObjects_('Repair_Requests')).map(function (ticket) {
+        return sanitizeRepairTicketForRole_(ticket, role);
+      }),
       trialRegistry: role === 'Admin' ? readSheetObjects_('Trial_Registry') : [],
       users: role === 'Admin' ? sanitizeUsers_(readSheetObjects_('Users')) : [],
       auditLogs: role === 'Admin' ? readSheetObjects_('Audit_Log').slice(-150).reverse() : [],
@@ -627,6 +654,20 @@ function handleBatchSync_(user, changes) {
           op: ch.op,
           ok: false,
           error: 'Trial Registry hanya dapat dikelola oleh Admin.'
+        });
+        return;
+      }
+
+      // Semua perubahan tiket QR wajib melewati fungsi workflow khusus agar
+      // akun tidak dapat melompati tahapan approval melalui batchSync.
+      if (ch.collection === 'repairRequests') {
+        failedCount++;
+        results.push({
+          id: ch.id,
+          collection: ch.collection,
+          op: ch.op,
+          ok: false,
+          error: 'Tiket QR hanya dapat diubah melalui proses persetujuan KTU → HRPA → HROPS.'
         });
         return;
       }
@@ -918,6 +959,364 @@ function handlePublicRepairReport_(body) {
   appendObject_('Repair_Requests', rec);
   logAudit_('PUBLIC_QR', 'Public', 'QR_REPAIR_REPORT', 'Repair_Requests', 'Laporan kerusakan baru ' + kode + ' ' + rec.nomor_rumah, { id: rec.id });
   return { ok: true, report: rec };
+}
+
+// ============================================================================
+// MULTI-STEP PUBLIC QR TICKETS + ROLE-BASED APPROVAL
+// ============================================================================
+
+function qrNumber_(value) {
+  var n = Number(value);
+  return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function qrNormalizeName_(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function qrParseJsonArray_(value) {
+  try {
+    var parsed = JSON.parse(String(value || '[]'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function qrActiveTicketStatus_(status) {
+  return ['PENDING_KTU', 'PENDING_HRPA', 'PENDING_HROPS', 'REVISION_KTU'].indexOf(String(status || '').toUpperCase()) !== -1;
+}
+
+function qrGetUnit_(qr) {
+  var key = String(qr || '').trim();
+  if (!key) return null;
+  return readSheetObjects_('Master_Unit').find(function (unit) {
+    return String(unit.qr_id || '') === key || String(unit.id || '') === key;
+  }) || null;
+}
+
+function qrReservedQty_(unitId, itemId, itemKind) {
+  var total = 0;
+  readSheetObjects_('Repair_Requests').forEach(function (ticket) {
+    if (String(ticket.unit_id) !== String(unitId) || !qrActiveTicketStatus_(ticket.workflow_status)) return;
+    var lines = qrParseJsonArray_(itemKind === 'INVENTARIS' ? ticket.inventory_items_json : ticket.kelayakan_items_json);
+    lines.forEach(function (line) {
+      if (String(line.item_id) === String(itemId)) {
+        total += qrNumber_(line.qty_baik) + qrNumber_(line.qty_rusak_ringan) + qrNumber_(line.qty_rusak_berat);
+      }
+    });
+  });
+  return total;
+}
+
+function qrInventoryAvailable_(item, unitId) {
+  var systemQty = qrNumber_(item.qty_standar);
+  var classified = qrNumber_(item.qty_baik) + qrNumber_(item.qty_service) + qrNumber_(item.qty_rusak) + qrNumber_(item.qty_hilang) + qrNumber_(item.qty_belum_ada);
+  return Math.max(0, systemQty - classified - qrReservedQty_(unitId, item.id, 'INVENTARIS'));
+}
+
+function qrKelayakanAvailable_(item, unitId) {
+  var systemQty = qrNumber_(item.jumlah);
+  var classified = qrNumber_(item.baik) + qrNumber_(item.rusak_ringan) + qrNumber_(item.rusak_sedang) + qrNumber_(item.rusak_berat);
+  return Math.max(0, systemQty - classified - qrReservedQty_(unitId, item.id, 'KELAYAKAN'));
+}
+
+function handlePublicQrData_(qr) {
+  var unit = qrGetUnit_(qr);
+  if (!unit) return { ok: false, error: 'QR tidak terdaftar atau unit rumah tidak ditemukan.' };
+  var inventory = readSheetObjects_('Inventory_Detail').filter(function (item) {
+    return String(item.unit_id) === String(unit.id);
+  }).map(function (item) {
+    return {
+      id: String(item.id), name: String(item.nama_barang || ''), system_qty: qrNumber_(item.qty_standar),
+      available_qty: qrInventoryAvailable_(item, unit.id), masa_pakai: String(item.masa_pakai || ''),
+      spesifikasi: String(item.spesifikasi || ''), satuan: 'Unit'
+    };
+  });
+  var eligibility = readSheetObjects_('Kelayakan_Detail').filter(function (item) {
+    return String(item.unit_id) === String(unit.id);
+  }).map(function (item) {
+    return {
+      id: String(item.id), name: String(item.komponen || ''), system_qty: qrNumber_(item.jumlah),
+      available_qty: qrKelayakanAvailable_(item, unit.id), masa_pakai: '',
+      spesifikasi: '', satuan: String(item.satuan || 'Unit')
+    };
+  });
+  return {
+    ok: true,
+    unit: {
+      id: String(unit.id), kode_wilayah: String(unit.kode_wilayah || ''),
+      nomor_rumah: String(unit.nomor_rumah || ''), tipe_rumah: String(unit.tipe_rumah || ''),
+      kategori_mess: String(unit.kategori_mess || ''), kapasitas: qrNumber_(unit.kapasitas), qr_id: String(unit.qr_id || '')
+    },
+    inventory: inventory,
+    eligibility: eligibility
+  };
+}
+
+function qrSaveImage_(dataUrl, fileName) {
+  if (!dataUrl) return { ok: true, id: '', url: '' };
+  if (String(dataUrl).length > 11500000) return { ok: false, error: 'Ukuran foto terlalu besar. Gunakan foto di bawah 8 MB.' };
+  var mime = 'image/jpeg';
+  var match = String(dataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+  if (match) mime = match[1];
+  return saveBase64ToDrive_(fileName, mime, dataUrl);
+}
+
+function qrNormalizeLines_(rawLines, kind, unitId) {
+  var rows = Array.isArray(rawLines) ? rawLines : [];
+  var sheetName = kind === 'INVENTARIS' ? 'Inventory_Detail' : 'Kelayakan_Detail';
+  var masterRows = readSheetObjects_(sheetName).filter(function (row) { return String(row.unit_id) === String(unitId); });
+  var byId = {};
+  masterRows.forEach(function (row) { byId[String(row.id)] = row; });
+  var grouped = {};
+  var normalized = [];
+
+  rows.forEach(function (raw, index) {
+    var id = String(raw.item_id || '').trim();
+    var master = byId[id];
+    if (!id || !master) throw new Error('Item laporan ' + (index + 1) + ' tidak terdaftar pada unit ini.');
+    var good = qrNumber_(raw.qty_baik);
+    var light = qrNumber_(raw.qty_rusak_ringan);
+    var heavy = qrNumber_(raw.qty_rusak_berat);
+    var requested = good + light + heavy;
+    if (requested < 1) return;
+    if (!String(raw.keterangan || '').trim()) throw new Error('Keterangan wajib diisi untuk ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + '.');
+    var priority = String(raw.prioritas || 'Sedang');
+    if (['Rendah', 'Sedang', 'Tinggi'].indexOf(priority) === -1) throw new Error('Prioritas laporan tidak valid.');
+    var allowed = kind === 'INVENTARIS' ? qrInventoryAvailable_(master, unitId) : qrKelayakanAvailable_(master, unitId);
+    grouped[id] = (grouped[id] || 0) + requested;
+    if (grouped[id] > allowed) {
+      throw new Error('Jumlah laporan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi sisa unit yang dapat dilaporkan (' + allowed + ').');
+    }
+    var line = {
+      item_id: id,
+      item_name: String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen),
+      item_kind: kind,
+      system_qty: kind === 'INVENTARIS' ? qrNumber_(master.qty_standar) : qrNumber_(master.jumlah),
+      available_qty: allowed,
+      qty_baik: good,
+      qty_rusak_ringan: light,
+      qty_rusak_berat: heavy,
+      prioritas: priority,
+      keterangan: String(raw.keterangan || '').trim(),
+      foto_url: '',
+      foto_drive_file_id: ''
+    };
+    if (raw.photoBase64) {
+      var saved = qrSaveImage_(raw.photoBase64, 'QR_' + kind + '_' + id + '_' + Date.now() + '.jpg');
+      if (!saved.ok) throw new Error(saved.error || 'Gagal menyimpan foto lampiran.');
+      line.foto_url = saved.url;
+      line.foto_drive_file_id = saved.id;
+    }
+    normalized.push(line);
+  });
+  return normalized;
+}
+
+function handlePublicQrSubmit_(body) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    var unit = qrGetUnit_(body.qr || body.unit_id || '');
+    if (!unit) return { ok: false, error: 'QR tidak terdaftar atau unit rumah tidak ditemukan.' };
+    var reporterName = String(body.reporter_name || '').trim();
+    var reporterPosition = String(body.reporter_position || '').trim();
+    var selfie = String(body.selfieBase64 || '');
+    if (!reporterName || !reporterPosition || !selfie) {
+      return { ok: false, error: 'Nama, jabatan, dan foto selfie kamera wajib dilengkapi.' };
+    }
+    if (selfie.indexOf('data:image/') !== 0) return { ok: false, error: 'Foto selfie tidak valid.' };
+
+    var inventoryLines = qrNormalizeLines_(body.inventory_items || [], 'INVENTARIS', unit.id);
+    var kelayakanLines = qrNormalizeLines_(body.kelayakan_items || [], 'KELAYAKAN', unit.id);
+    if (!inventoryLines.length && !kelayakanLines.length) {
+      return { ok: false, error: 'Isi minimal satu laporan Inventaris atau Kelayakan.' };
+    }
+
+    var residents = readSheetObjects_('Penghuni').filter(function (resident) {
+      return String(resident.unit_id) === String(unit.id) && String(resident.status_huni || 'Aktif').toLowerCase() === 'aktif';
+    });
+    var matched = residents.find(function (resident) {
+      return qrNormalizeName_(resident.nama) === qrNormalizeName_(reporterName);
+    }) || null;
+    var selfieSaved = qrSaveImage_(selfie, 'QR_SELFIE_' + String(unit.kode_wilayah) + '_' + String(unit.nomor_rumah) + '_' + Date.now() + '.jpg');
+    if (!selfieSaved.ok) return { ok: false, error: selfieSaved.error || 'Foto selfie gagal disimpan.' };
+
+    var now = new Date().toISOString();
+    var id = 'QR-' + Date.now().toString(36).toUpperCase();
+    var allLines = inventoryLines.concat(kelayakanLines);
+    var categories = [];
+    if (inventoryLines.length) categories.push('Inventaris');
+    if (kelayakanLines.length) categories.push('Kelayakan');
+    var description = allLines.map(function (line) {
+      return line.item_name + ': Baik ' + line.qty_baik + ', Rusak Ringan ' + line.qty_rusak_ringan + ', Rusak Berat ' + line.qty_rusak_berat;
+    }).join(' | ');
+    var highestPriority = allLines.some(function (line) { return line.prioritas === 'Tinggi'; }) ? 'Tinggi' :
+      (allLines.some(function (line) { return line.prioritas === 'Sedang'; }) ? 'Sedang' : 'Rendah');
+    var history = [{ step: 'PENGHUNI', action: 'SUBMIT', actor: reporterName, at: now, note: '' }];
+    var ticket = {
+      id: id,
+      kode_wilayah: String(unit.kode_wilayah),
+      unit_id: String(unit.id),
+      nomor_rumah: String(unit.nomor_rumah),
+      pelapor: reporterName,
+      kategori: categories.join(' + '),
+      deskripsi: description,
+      prioritas: highestPriority,
+      foto_url: selfieSaved.url,
+      status: 'Menunggu KTU',
+      source: 'QR_PUBLIC',
+      created_at: now,
+      updated_at: now,
+      workflow_status: 'PENDING_KTU',
+      reporter_position: reporterPosition,
+      selfie_url: selfieSaved.url,
+      selfie_drive_file_id: selfieSaved.id,
+      registered_name: matched ? String(matched.nama || '') : '',
+      registered_nik: matched ? String(matched.nik || '') : '',
+      registered_position: matched ? String(matched.jabatan || '') : '',
+      identity_match: matched ? 'COCOK' : (residents.length ? 'TIDAK_COCOK' : 'TIDAK_DITEMUKAN'),
+      inventory_items_json: JSON.stringify(inventoryLines),
+      kelayakan_items_json: JSON.stringify(kelayakanLines),
+      workflow_history_json: JSON.stringify(history),
+      revision_note: ''
+    };
+    appendObject_('Repair_Requests', ticket);
+    logAudit_('PUBLIC_QR', 'Penghuni', 'QR_TICKET_SUBMIT', 'Repair_Requests', 'Tiket QR ' + ticket.kode_wilayah + ' ' + ticket.nomor_rumah + ' diajukan ke KTU', { id: id });
+    return { ok: true, ticket: { id: id, kode_wilayah: ticket.kode_wilayah, nomor_rumah: ticket.nomor_rumah, workflow_status: ticket.workflow_status, created_at: now } };
+  } catch (error) {
+    return { ok: false, error: String(error && error.message ? error.message : error) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function qrUserName_(user) {
+  var users = readSheetObjects_('Users');
+  var found = users.find(function (row) { return String(row.user_id) === String(user.user_id); });
+  return String(found && found.nama_lengkap || user.username || user.user_id || 'Approver');
+}
+
+function qrUserCanAccess_(user, kodeWilayah) {
+  var role = normalizeRole_(user.role);
+  if (isGlobalTerritoryRole_(role)) return true;
+  var allowed = effectiveWilayahAccess_(role, user.wilayah_akses).split(',').map(function (x) { return x.trim().toUpperCase(); });
+  return allowed.indexOf(String(kodeWilayah || '').trim().toUpperCase()) !== -1;
+}
+
+function qrApplyApprovedLines_(ticket) {
+  var inventoryLines = qrParseJsonArray_(ticket.inventory_items_json);
+  var kelayakanLines = qrParseJsonArray_(ticket.kelayakan_items_json);
+  inventoryLines.forEach(function (line) {
+    var row = readSheetObjects_('Inventory_Detail').find(function (x) { return String(x.id) === String(line.item_id) && String(x.unit_id) === String(ticket.unit_id); });
+    if (!row) throw new Error('Data inventaris ' + line.item_name + ' tidak ditemukan saat persetujuan.');
+    row.qty_baik = qrNumber_(row.qty_baik) + qrNumber_(line.qty_baik);
+    row.qty_service = qrNumber_(row.qty_service) + qrNumber_(line.qty_rusak_ringan);
+    row.qty_rusak = qrNumber_(row.qty_rusak) + qrNumber_(line.qty_rusak_berat);
+    var classified = qrNumber_(row.qty_baik) + qrNumber_(row.qty_service) + qrNumber_(row.qty_rusak) + qrNumber_(row.qty_hilang) + qrNumber_(row.qty_belum_ada);
+    if (classified >= qrNumber_(row.qty_standar)) row.status_item = qrNumber_(row.qty_rusak) > 0 || qrNumber_(row.qty_service) > 0 ? 'Rusak' : 'Clear';
+    row.updated_at = new Date().toISOString();
+    upsertObject_('Inventory_Detail', 'id', row);
+  });
+  kelayakanLines.forEach(function (line) {
+    var row = readSheetObjects_('Kelayakan_Detail').find(function (x) { return String(x.id) === String(line.item_id) && String(x.unit_id) === String(ticket.unit_id); });
+    if (!row) throw new Error('Data kelayakan ' + line.item_name + ' tidak ditemukan saat persetujuan.');
+    row.baik = qrNumber_(row.baik) + qrNumber_(line.qty_baik);
+    row.rusak_ringan = qrNumber_(row.rusak_ringan) + qrNumber_(line.qty_rusak_ringan);
+    row.rusak_berat = qrNumber_(row.rusak_berat) + qrNumber_(line.qty_rusak_berat);
+    row.updated_at = new Date().toISOString();
+    upsertObject_('Kelayakan_Detail', 'id', row);
+  });
+}
+
+function handleQrNotificationCount_(user) {
+  var role = normalizeRole_(user.role);
+  if (['KTU', 'HRPA', 'HROPS'].indexOf(role) === -1) return { ok: true, count: 0 };
+  var count = readSheetObjects_('Repair_Requests').filter(function (ticket) {
+    if (ticket.source !== 'QR_PUBLIC' || !qrUserCanAccess_(user, ticket.kode_wilayah)) return false;
+    var status = String(ticket.workflow_status || '').toUpperCase();
+    if (role === 'KTU') return status === 'PENDING_KTU' || status === 'REVISION_KTU';
+    if (role === 'HRPA') return status === 'PENDING_HRPA';
+    return status === 'PENDING_HROPS';
+  }).length;
+  return { ok: true, count: count };
+}
+
+function sanitizeRepairTicketForRole_(ticket, role) {
+  var out = Object.assign({}, ticket);
+  if (normalizeRole_(role) === 'KTU') {
+    out.registered_name = '';
+    out.registered_nik = '';
+    out.registered_position = '';
+    out.identity_match = '';
+  }
+  return out;
+}
+
+function handleQrTicketDecision_(actor, ticketId, decision, note) {
+  var role = normalizeRole_(actor.role);
+  var action = String(decision || '').toUpperCase();
+  var comment = String(note || '').trim();
+  if (['KTU', 'HRPA', 'HROPS'].indexOf(role) === -1) return { ok: false, error: 'Role akun tidak memiliki kewenangan persetujuan tiket QR.' };
+  if ((action === 'REVISION' || action === 'REJECT') && !comment) return { ok: false, error: 'Catatan wajib diisi untuk revisi atau penolakan.' };
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    var rows = readSheetObjects_('Repair_Requests');
+    var ticket = rows.find(function (row) { return String(row.id) === String(ticketId); });
+    if (!ticket) return { ok: false, error: 'Tiket tidak ditemukan.' };
+    if (ticket.source !== 'QR_PUBLIC' || !ticket.workflow_status) return { ok: false, error: 'Tiket ini bukan tiket QR dengan alur persetujuan baru.' };
+    if (!qrUserCanAccess_(actor, ticket.kode_wilayah)) return { ok: false, error: 'Akun Anda tidak memiliki akses ke wilayah tiket ini.' };
+    var status = String(ticket.workflow_status).toUpperCase();
+    var expected = role === 'KTU' ? ['PENDING_KTU', 'REVISION_KTU'] : (role === 'HRPA' ? ['PENDING_HRPA'] : ['PENDING_HROPS']);
+    if (expected.indexOf(status) === -1) return { ok: false, error: 'Tiket belum berada pada tahap persetujuan akun Anda.' };
+    if (['SUBMIT', 'REVISION', 'REJECT', 'APPROVE'].indexOf(action) === -1) return { ok: false, error: 'Keputusan tidak valid.' };
+
+    var now = new Date().toISOString();
+    var name = qrUserName_(actor);
+    var next = status;
+    var fieldPrefix = role.toLowerCase();
+    if (role === 'KTU') {
+      if (action !== 'SUBMIT' && action !== 'REJECT') return { ok: false, error: 'KTU hanya dapat mengajukan ke HRPA atau menolak.' };
+      ticket.ktu_name = name; ticket.ktu_action = action; ticket.ktu_note = comment; ticket.ktu_at = now;
+      next = action === 'SUBMIT' ? 'PENDING_HRPA' : 'REJECTED';
+    } else if (role === 'HRPA') {
+      if (['SUBMIT', 'REVISION', 'REJECT'].indexOf(action) === -1) return { ok: false, error: 'Keputusan HRPA tidak valid.' };
+      ticket.hrpa_name = name; ticket.hrpa_action = action; ticket.hrpa_note = comment; ticket.hrpa_at = now;
+      next = action === 'SUBMIT' ? 'PENDING_HROPS' : (action === 'REVISION' ? 'REVISION_KTU' : 'REJECTED');
+    } else {
+      if (['APPROVE', 'REVISION', 'REJECT'].indexOf(action) === -1) return { ok: false, error: 'Keputusan HROPS tidak valid.' };
+      ticket.hrops_name = name; ticket.hrops_action = action; ticket.hrops_note = comment; ticket.hrops_at = now;
+      next = action === 'APPROVE' ? 'APPROVED' : (action === 'REVISION' ? 'REVISION_KTU' : 'REJECTED');
+    }
+
+    if (next === 'APPROVED' && !ticket.master_applied_at) {
+      qrApplyApprovedLines_(ticket);
+      ticket.master_applied_at = now;
+      ticket.approved_at = now;
+    }
+    ticket.workflow_status = next;
+    ticket.status = next === 'PENDING_HRPA' ? 'Menunggu HRPA' :
+      next === 'PENDING_HROPS' ? 'Menunggu HROPS' :
+      next === 'REVISION_KTU' ? 'Revisi KTU' :
+      next === 'APPROVED' ? 'Disetujui HROPS' :
+      next === 'REJECTED' ? 'Ditolak' : 'Menunggu KTU';
+    if (next === 'REVISION_KTU') ticket.revision_note = comment;
+    if (next !== 'REVISION_KTU' && next !== 'REJECTED') ticket.revision_note = '';
+    ticket.updated_at = now;
+    var history = qrParseJsonArray_(ticket.workflow_history_json);
+    history.push({ step: role, action: action, actor: name, at: now, note: comment });
+    ticket.workflow_history_json = JSON.stringify(history);
+    upsertObject_('Repair_Requests', 'id', ticket);
+    logAudit_(actor.username, role, 'QR_TICKET_' + action, 'Repair_Requests', 'Tiket ' + ticket.id + ' → ' + next, { ticketId: ticket.id, wilayah: ticket.kode_wilayah });
+    return { ok: true, ticket: sanitizeRepairTicketForRole_(ticket, role) };
+  } catch (error) {
+    return { ok: false, error: String(error && error.message ? error.message : error) };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ============================================================================
