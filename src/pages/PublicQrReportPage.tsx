@@ -343,16 +343,14 @@ export const PublicQrReportPage: React.FC<{
                   photoBase64: '', photoCaptureMethod: '', photoCapturedAt: '', keterangan: ''
                 })}>
                   <option value="">Pilih item dari sistem...</option>
-                  {items.map((option) => <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>)}
+                  {items.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {String(option.name || '').trim()}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
-            {item && (item.masa_pakai || item.spesifikasi) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] text-slate-500">
-              {item.masa_pakai && <div>Masa Pakai: <b className="text-slate-700 dark:text-slate-300">{item.masa_pakai}</b></div>}
-              {item.spesifikasi && <div>Spesifikasi: <b className="text-slate-700 dark:text-slate-300">{item.spesifikasi}</b></div>}
-            </div>}
             <div className="grid grid-cols-1 gap-2">
               <div>
                 <label className="block text-[11px] font-semibold mb-1">Prioritas</label>
