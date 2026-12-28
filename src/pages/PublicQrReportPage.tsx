@@ -171,47 +171,29 @@ export const PublicQrReportPage: React.FC<{
     else setEligibilityLines((previous) => previous.filter((line) => line.key !== key));
   };
 
-  const remainingForLine = (kind: ReportKind, line: LineForm) => {
-    const item = (kind === 'INVENTARIS' ? inventoryById : eligibilityById).get(line.item_id);
-    if (!item) return 0;
-    const lines = kind === 'INVENTARIS' ? inventoryLines : eligibilityLines;
-    if (line.action_type === 'PENGADAAN') {
-      const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PENGADAAN')
-        .reduce((sum, other) => sum + numericValue(other.qty_pengadaan), 0);
-      return Math.max(0, item.procurement_qty - otherAllocated);
-    }
-    const otherAllocated = lines.filter((other) => other.key !== line.key && other.item_id === line.item_id && other.action_type === 'PERBAIKAN')
-      .reduce((sum, other) => sum + repairQty(other), 0);
-    return Math.max(0, item.available_qty - otherAllocated);
-  };
-
+  // Pemeriksaan penghuni hanya memastikan laporan yang dipilih sudah lengkap.
+  // Batas stok dan kesesuaian standar menjadi bahan review HRPA/HROPS, bukan penghalang Submit.
   const validateLines = (kind: ReportKind, lines: LineForm[], items: PublicQrMasterItem[]) => {
     const byId = new Map(items.map((item) => [item.id, item]));
-    const groupedRepair: Record<string, number> = {};
-    const groupedProcurement: Record<string, number> = {};
     for (const line of lines) {
       const count = requestedQty(line);
-      if (!line.item_id && count > 0) return `Pilih nama item ${kind.toLowerCase()} terlebih dahulu.`;
-      if (!line.item_id || count === 0) continue;
+      if (!line.item_id) {
+        if (count > 0) return `Pilih nama item ${kind.toLowerCase()} terlebih dahulu.`;
+        continue;
+      }
       const item = byId.get(line.item_id);
       if (!item) return 'Item laporan tidak ditemukan pada data sistem.';
-      if (!line.keterangan.trim()) return `Keterangan untuk ${item.name} wajib diisi.`;
+      if (count < 1) return `Lengkapi jumlah yang diajukan untuk ${item.name}.`;
+      if (!line.keterangan.trim()) return `Lengkapi keterangan untuk ${item.name}.`;
       if (!line.photoBase64 || line.photoCaptureMethod !== 'CAMERA' || !line.photoCapturedAt) {
-        return `Foto kamera untuk ${item.name} wajib diambil sebelum tiket dapat diajukan.`;
+        return `Ambil foto kamera untuk ${item.name} sebelum mengajukan tiket.`;
       }
       if (!line.photoBase64.startsWith('data:image/')) return `Foto ${item.name} tidak valid. Ambil ulang melalui kamera.`;
-      if (line.action_type === 'PENGADAAN') {
-        if (repairQty(line) > 0) return `Pengajuan pengadaan ${item.name} tidak boleh sekaligus mengisi kondisi perbaikan.`;
-        groupedProcurement[line.item_id] = (groupedProcurement[line.item_id] || 0) + numericValue(line.qty_pengadaan);
-        if (groupedProcurement[line.item_id] > item.procurement_qty) {
-          return `Jumlah pengadaan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
-        }
-      } else {
-        if (numericValue(line.qty_pengadaan) > 0) return `Pengajuan perbaikan ${item.name} tidak boleh mengisi Qty Penambahan.`;
-        groupedRepair[line.item_id] = (groupedRepair[line.item_id] || 0) + repairQty(line);
-        if (groupedRepair[line.item_id] > item.available_qty) {
-          return `Jumlah perbaikan ${item.name} melebihi batas yang dapat diajukan untuk rumah ini.`;
-        }
+      if (line.action_type === 'PENGADAAN' && repairQty(line) > 0) {
+        return `Untuk pengadaan ${item.name}, isi jumlah penambahan saja.`;
+      }
+      if (line.action_type === 'PERBAIKAN' && numericValue(line.qty_pengadaan) > 0) {
+        return `Untuk perbaikan ${item.name}, isi kondisi barang saja.`;
       }
     }
     return '';
@@ -312,7 +294,6 @@ export const PublicQrReportPage: React.FC<{
       </div>
       {lines.map((line, index) => {
         const item = (kind === 'INVENTARIS' ? inventoryById : eligibilityById).get(line.item_id);
-        const remaining = remainingForLine(kind, line);
         const total = requestedQty(line);
         const isLineCameraOpen = cameraTarget?.type === 'LINE' && cameraTarget.kind === kind && cameraTarget.key === line.key;
         const updateCount = (field: ConditionKey, raw: string) => {
@@ -336,7 +317,7 @@ export const PublicQrReportPage: React.FC<{
           const parsed = Number.parseInt(raw, 10);
           if (!Number.isFinite(parsed)) return;
           const numeric = Math.max(0, parsed);
-          setLine(kind, line.key, { qty_pengadaan: Math.min(numeric, remaining) });
+          setLine(kind, line.key, { qty_pengadaan: numeric });
         };
         return (
           <div key={line.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-900/50 flex flex-col gap-3">
@@ -382,8 +363,8 @@ export const PublicQrReportPage: React.FC<{
             {line.action_type === 'PENGADAAN' ? (
               <div className="rounded-xl bg-sky-500/5 border border-sky-500/20 p-3">
                 <div className="text-[11px] font-semibold mb-1">Jumlah Penambahan</div>
-                <input type="number" min="0" max={remaining} step="1" className="input-glass" value={line.qty_pengadaan === '' ? '' : String(line.qty_pengadaan)} onChange={(e) => updateProcurement(e.target.value)} disabled={!item || remaining <= 0} />
-                <p className="mt-1 text-[10px] text-slate-500">Jumlah penambahan akan divalidasi oleh sistem. Data master hanya diperbarui setelah HROPS menyetujui.</p>
+                <input type="number" min="1" step="1" inputMode="numeric" className="input-glass" value={line.qty_pengadaan === '' ? '' : String(line.qty_pengadaan)} onChange={(e) => updateProcurement(e.target.value)} disabled={!item} />
+                <p className="mt-1 text-[10px] text-slate-500">Isi jumlah yang diajukan. Kesesuaian dengan standar akan ditinjau HRPA dan HROPS. Data master hanya diperbarui setelah HROPS menyetujui.</p>
               </div>
             ) : (
               <div>
@@ -403,7 +384,7 @@ export const PublicQrReportPage: React.FC<{
                     </div>
                   ))}
                 </div>
-                <p className="mt-1 text-[10px] text-slate-500">Jumlah laporan divalidasi otomatis berdasarkan data rumah dan pengajuan aktif.</p>
+                <p className="mt-1 text-[10px] text-slate-500">Isi kondisi sesuai keadaan aktual. Kesesuaian jumlah dengan data standar akan ditinjau HRPA dan HROPS.</p>
               </div>
             )}
             <div className="rounded-xl border border-dashed border-emerald-500/40 p-3 flex flex-col gap-2">
