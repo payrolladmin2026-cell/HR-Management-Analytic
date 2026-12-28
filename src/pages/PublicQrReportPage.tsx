@@ -305,7 +305,7 @@ export const PublicQrReportPage: React.FC<{
           const parsed = Number.parseInt(raw, 10);
           if (!Number.isFinite(parsed)) return;
           // Input kondisi harus tetap bisa diketik walaupun kuota Baik saat ini 0.
-          // Batas stok tetap diperiksa saat validasi Submit dan oleh backend.
+          // Stok/standar hanya menjadi bahan review HRPA/HROPS, bukan batas Submit penghuni.
           const numeric = Math.max(0, parsed);
           setLine(kind, line.key, { [field]: numeric });
         };
