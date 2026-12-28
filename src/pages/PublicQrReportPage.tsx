@@ -329,10 +329,10 @@ export const PublicQrReportPage: React.FC<{
           }
           const parsed = Number.parseInt(raw, 10);
           if (!Number.isFinite(parsed)) return;
+          // Input kondisi harus tetap bisa diketik walaupun kuota Baik saat ini 0.
+          // Batas stok tetap diperiksa saat validasi Submit dan oleh backend.
           const numeric = Math.max(0, parsed);
-          const current = repairQty(line) - numericValue(line[field]);
-          const next = Math.min(numeric, Math.max(0, remaining - current));
-          setLine(kind, line.key, { [field]: next });
+          setLine(kind, line.key, { [field]: numeric });
         };
         const updateProcurement = (raw: string) => {
           if (raw === '') {
@@ -394,6 +394,9 @@ export const PublicQrReportPage: React.FC<{
             ) : (
               <div>
                 <div className="text-[11px] font-semibold mb-1.5">Laporan Kondisi</div>
+                {kind === 'INVENTARIS' && (
+                  <p className="mb-2 text-[10px] text-slate-500">Ketik 1 di setiap Kondisi Aktual Inventaris.</p>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   {([
                     ['qty_baik', 'Tetap Baik', 'text-emerald-600'],
@@ -402,7 +405,7 @@ export const PublicQrReportPage: React.FC<{
                   ] as Array<[ConditionKey, string, string]>).map(([field, label, color]) => (
                     <div key={field}>
                       <label className={`block text-[10px] font-bold mb-1 ${color}`}>{label}</label>
-                      <input type="number" min="0" max={remaining} step="1" className="input-glass !px-2" value={line[field] === '' ? '' : String(line[field])} onChange={(e) => updateCount(field, e.target.value)} disabled={!item || remaining <= 0} />
+                      <input type="number" min="0" step="1" className="input-glass !px-2" value={line[field] === '' ? '' : String(line[field])} onChange={(e) => updateCount(field, e.target.value)} disabled={!item} />
                     </div>
                   ))}
                 </div>
