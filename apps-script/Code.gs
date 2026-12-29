@@ -23,7 +23,7 @@ const CONFIG = {
   SPREADSHEET_ID: '1hHjv3EXgyXSNyu3P9TeIbg98KIBX7MNOTduBf2qUolw',
   DRIVE_FOLDER_NAME: 'Housing_Analytic_Dokumentasi',
   SESSION_TTL_HOURS: 24,
-  APP_VERSION: '1.0.0',
+  APP_VERSION: '1.0.1',
   // Password awal tidak disimpan di source code; gunakan Script Property INITIAL_ADMIN_PASSWORD.
   DEFAULT_ADMIN_USER: 'admin',
   DEFAULT_ADMIN_NAME: 'Administrator Utama',
@@ -1123,20 +1123,32 @@ function qrNormalizeLines_(rawLines, kind, unitId) {
       throw new Error('Foto kamera wajib dilampirkan untuk ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + '. Upload file/galeri tidak diterima.');
     }
 
+    // Batas stok/kondisi tersedia hanya dihitung sebagai catatan review HRPA/HROPS.
+    // Nilai allowed tidak pernah digunakan untuk menolak pengajuan penghuni.
     var allowed;
+    var standardQty = kind === 'INVENTARIS' ? qrNumber_(master.qty_standar) : qrNumber_(master.jumlah);
+    var reviewWarnings = [];
+    var itemLabel = String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen);
     if (actionType === 'PENGADAAN') {
-      if (good + light + heavy > 0) throw new Error('Pengadaan tidak boleh mencampur jumlah kondisi perbaikan.');
+      if (good + light + heavy > 0) throw new Error('Untuk pengadaan, isi jumlah penambahan saja.');
       allowed = kind === 'INVENTARIS' ? qrInventoryProcurementAvailable_(master, unitId) : qrKelayakanProcurementAvailable_(master, unitId);
       groupedProcurement[id] = (groupedProcurement[id] || 0) + addQty;
       if (groupedProcurement[id] > allowed) {
-        throw new Error('Pengadaan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi kekurangan standar (' + allowed + ').');
+        reviewWarnings.push('Jumlah pengadaan yang diajukan (' + groupedProcurement[id] + ') melebihi kekurangan standar yang tercatat saat tiket dibuat (' + allowed + '). Periksa kembali kebutuhan dan standar rumah.');
+      }
+      var physicalQty = kind === 'INVENTARIS' ? qrInventoryPhysicalQty_(master) : qrKelayakanClassifiedQty_(master);
+      if (standardQty > 0 && physicalQty + groupedProcurement[id] > standardQty) {
+        reviewWarnings.push('Total barang setelah pengadaan diperkirakan melebihi standar rumah (' + standardQty + ').');
       }
     } else {
-      if (addQty > 0) throw new Error('Perbaikan tidak boleh mengisi Qty Penambahan.');
+      if (addQty > 0) throw new Error('Untuk perbaikan, isi kondisi barang saja.');
       allowed = kind === 'INVENTARIS' ? qrInventoryAvailable_(master, unitId) : qrKelayakanAvailable_(master, unitId);
       groupedRepair[id] = (groupedRepair[id] || 0) + requested;
       if (groupedRepair[id] > allowed) {
-        throw new Error('Jumlah perbaikan ' + String(kind === 'INVENTARIS' ? master.nama_barang : master.komponen) + ' melebihi unit berkondisi Baik yang tersedia (' + allowed + ').');
+        reviewWarnings.push('Jumlah kondisi yang dilaporkan (' + groupedRepair[id] + ') melebihi unit berkondisi Baik yang tercatat tersedia saat tiket dibuat (' + allowed + '). HRPA/HROPS perlu memverifikasi jumlah aktual.');
+      }
+      if (standardQty > 0 && groupedRepair[id] > standardQty) {
+        reviewWarnings.push('Jumlah kondisi yang dilaporkan (' + groupedRepair[id] + ') melebihi standar rumah (' + standardQty + ').');
       }
     }
 
@@ -1147,6 +1159,7 @@ function qrNormalizeLines_(rawLines, kind, unitId) {
       action_type: actionType,
       system_qty: kind === 'INVENTARIS' ? qrNumber_(master.qty_standar) : qrNumber_(master.jumlah),
       available_qty: allowed,
+      review_warnings: reviewWarnings,
       qty_pengadaan: actionType === 'PENGADAAN' ? addQty : 0,
       qty_baik: actionType === 'PERBAIKAN' ? good : 0,
       qty_rusak_ringan: actionType === 'PERBAIKAN' ? light : 0,
@@ -1272,17 +1285,17 @@ function qrApplyApprovedLines_(ticket) {
       var addQty = qrNumber_(line.qty_pengadaan);
       var physical = qrInventoryPhysicalQty_(row);
       var shortage = Math.max(qrNumber_(row.qty_belum_ada), qrNumber_(row.qty_standar) - physical);
-      if (addQty < 1 || addQty > shortage) throw new Error('Qty pengadaan ' + line.item_name + ' sudah tidak sesuai dengan kekurangan standar. Muat ulang tiket dan periksa kembali.');
+      if (addQty < 1) throw new Error('Qty pengadaan ' + line.item_name + ' belum valid.');
+      // Nilai di atas standar tetap dapat diproses setelah HRPA/HROPS meninjau peringatannya.
       row.qty_baik = qrNumber_(row.qty_baik) + addQty;
       row.qty_belum_ada = Math.max(0, shortage - addQty);
     } else {
       var light = qrNumber_(line.qty_rusak_ringan);
       var heavy = qrNumber_(line.qty_rusak_berat);
       var damaged = light + heavy;
-      if (damaged > qrNumber_(row.qty_baik)) throw new Error('Stok Baik ' + line.item_name + ' tidak cukup untuk memproses perubahan kondisi.');
-      // Baris laporan berasal dari unit yang sebelumnya berstatus Baik.
-      // Qty Baik yang dilaporkan tetap Baik; hanya jumlah yang rusak dipindahkan statusnya.
-      row.qty_baik = qrNumber_(row.qty_baik) - damaged;
+      // Hasil review dapat melebihi stok Baik yang tercatat. Jangan membuat stok negatif;
+      // semua jumlah rusak yang disetujui tetap dicatat agar data aktual dapat diperbarui.
+      row.qty_baik = Math.max(0, qrNumber_(row.qty_baik) - damaged);
       row.qty_service = qrNumber_(row.qty_service) + light;
       row.qty_rusak = qrNumber_(row.qty_rusak) + heavy;
     }
@@ -1299,14 +1312,15 @@ function qrApplyApprovedLines_(ticket) {
     if (actionType === 'PENGADAAN') {
       var addQty = qrNumber_(line.qty_pengadaan);
       var shortage = Math.max(0, qrNumber_(row.jumlah) - qrKelayakanClassifiedQty_(row));
-      if (addQty < 1 || addQty > shortage) throw new Error('Qty pengadaan kelayakan ' + line.item_name + ' sudah tidak sesuai dengan kekurangan standar.');
+      if (addQty < 1) throw new Error('Qty pengadaan kelayakan ' + line.item_name + ' belum valid.');
+      // HRPA/HROPS dapat menyetujui penambahan di atas standar setelah meninjau peringatannya.
       row.baik = qrNumber_(row.baik) + addQty;
     } else {
       var light = qrNumber_(line.qty_rusak_ringan);
       var heavy = qrNumber_(line.qty_rusak_berat);
       var damaged = light + heavy;
-      if (damaged > qrNumber_(row.baik)) throw new Error('Jumlah kondisi Baik ' + line.item_name + ' tidak cukup untuk dipindahkan ke kondisi rusak.');
-      row.baik = qrNumber_(row.baik) - damaged;
+      // Jangan membuat jumlah Baik negatif. Jumlah rusak yang disetujui tetap dicatat.
+      row.baik = Math.max(0, qrNumber_(row.baik) - damaged);
       row.rusak_ringan = qrNumber_(row.rusak_ringan) + light;
       row.rusak_berat = qrNumber_(row.rusak_berat) + heavy;
     }
@@ -1335,6 +1349,11 @@ function sanitizeRepairTicketForRole_(ticket, role) {
     out.registered_nik = '';
     out.registered_position = '';
     out.identity_match = '';
+    ['inventory_items_json', 'kelayakan_items_json'].forEach(function (field) {
+      var lines = qrParseJsonArray_(out[field]);
+      lines.forEach(function (line) { delete line.review_warnings; });
+      out[field] = JSON.stringify(lines);
+    });
   }
   return out;
 }
